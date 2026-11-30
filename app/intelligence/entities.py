@@ -48,6 +48,7 @@ _DOC_TYPE_HINTS: dict[str, tuple[str, ...]] = {
 #: test fixtures that merely mention a domain word deep inside the text.
 _TYPE_HINT_HEAD_CHARS = 4_000
 _TYPE_HINT_TITLE_CHARS = 200
+_DATE_SCAN_CHARS = 8_000
 
 #: Suffixes whose contents are program source rather than a business document.
 #: Markup/data formats used for web pages are deliberately excluded because they
@@ -166,6 +167,7 @@ def _contains_hint(haystack: str, hint: str) -> bool:
 def extract_date(text: str) -> str | None:
     """Find the most plausible date, preferring ISO and day/month/year forms."""
 
+    text = text[:_DATE_SCAN_CHARS]
     for pattern in _DATE_PATTERNS[:3]:
         match = pattern.search(text)
         if not match:

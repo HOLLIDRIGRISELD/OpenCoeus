@@ -38,7 +38,8 @@ class PptxExtractor(BaseExtractor):
                         lines.append(text)
             if lines and first_title is None:
                 first_title = lines[0][:120]
-            slides_text.append(f"[Slide {index}]\n" + "\n".join(lines))
+            if lines:
+                slides_text.append(f"[Slide {index}]\n" + "\n".join(lines))
 
         text = "\n\n".join(slides_text).strip()
         if not text:

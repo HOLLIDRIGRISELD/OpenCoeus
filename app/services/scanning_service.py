@@ -220,14 +220,9 @@ class ScanningService:
             finally:
                 flush_pending()
         except ScanCancelled:
+            # The single session finalisation below records the cancellation;
+            # do not finish the session twice.
             report.cancelled = True
-            self._sessions.finish(
-                session_id,
-                discovered=report.discovered,
-                processed=report.processed,
-                failed=report.failed,
-                status="cancelled",
-            )
         except FileAccessError as exc:
             self._sessions.finish(
                 session_id,

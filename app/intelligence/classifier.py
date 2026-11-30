@@ -18,6 +18,7 @@ invented by a language model. If the evidence is weak, the document is routed to
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -199,21 +200,25 @@ class HybridClassifier:
             raise ValueError("At least one category description is required")
         self._target_paths = {target.path for target in self._targets}
         self._vectors_ready = False
+        self._vectors_lock = threading.Lock()
 
     def _ensure_vectors(self) -> None:
         if self._vectors_ready:
             return
-        texts = [f"{target.path.replace('/', ' ')}. {target.description}" for target in self._targets]
-        vectors = self.embeddings.encode(texts)
-        for target, vector in zip(self._targets, vectors, strict=True):
-            target.vector = vector
-        dimension = self.embeddings.dimension
-        self._feedback_vectors = [
-            (path, vector)
-            for path, vector in self._feedback
-            if path in self._target_paths and vector.shape == (dimension,)
-        ]
-        self._vectors_ready = True
+        with self._vectors_lock:
+            if self._vectors_ready:
+                return
+            texts = [f"{target.path.replace('/', ' ')}. {target.description}" for target in self._targets]
+            vectors = self.embeddings.encode(texts)
+            for target, vector in zip(self._targets, vectors, strict=True):
+                target.vector = vector
+            dimension = self.embeddings.dimension
+            self._feedback_vectors = [
+                (path, vector)
+                for path, vector in self._feedback
+                if path in self._target_paths and vector.shape == (dimension,)
+            ]
+            self._vectors_ready = True
 
     def classify(
         self,
@@ -249,6 +254,10 @@ class HybridClassifier:
         rule_scores = {target.path: self._rule_score(target.path, haystack) for target in self._targets}
         rule_norm = {path: min(1.0, score / 3.0) for path, score in rule_scores.items()}
 
+        if document_vector is not None:
+            document_vector = np.asarray(document_vector, dtype=np.float32)
+            if document_vector.shape != (self.embeddings.dimension,):
+                document_vector = None
         if document_vector is None:
             document_text = (
                 (title + "\n\n" if title else "") + text[:4000] + "\n" + filename.replace("_", " ")
@@ -285,8 +294,11 @@ class HybridClassifier:
         margin = max(0.0, top_score - second_score)
 
         rule_hits = rule_scores[top_path]
+        direct_rule_hits = sum(
+            1 for keyword in _RULES.get(top_path, ()) if _contains(haystack, keyword)
+        )
         has_content = bool((title or "").strip() or text.strip())
-        if (top_score < MIN_EVIDENCE_SCORE or not has_content) and rule_hits < 1:
+        if (top_score < MIN_EVIDENCE_SCORE or not has_content) and direct_rule_hits < 1:
             return ClassificationResult(
                 primary_category="Unclassified",
                 secondary_category=None,

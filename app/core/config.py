@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from sqlalchemy.engine import make_url
+
 from app.core.exceptions import ConfigurationError
 
 logger = logging.getLogger(__name__)
@@ -97,6 +99,26 @@ def _validate_value(key: str, value: object) -> object:
             raise ConfigurationError(f"{prefix} must be a list of non-empty strings.")
         return tuple(value)
     return value
+
+
+class _DataDirError(ConfigurationError):
+    """Internal error carrying the data directory that could not be written."""
+
+    def __init__(self, directory: Path, cause: OSError) -> None:
+        self.directory = Path(directory)
+        self.cause = cause
+        super().__init__(f"Data directory {self.directory} is not writable: {cause}")
+
+
+def sqlite_path(url: str) -> Path:
+    """Return the filesystem path encoded in a SQLite SQLAlchemy URL."""
+
+    parsed = make_url(url)
+    if parsed.get_backend_name() != "sqlite":
+        raise ConfigurationError("Only SQLite databases have a filesystem path.")
+    if not parsed.database:
+        raise ConfigurationError("SQLite database URL does not include a file path.")
+    return Path(parsed.database)
 
 
 def default_data_dir() -> Path:
@@ -187,10 +209,9 @@ class AppConfig:
     def db_path(self) -> Path:
         """Filesystem path of the SQLite database."""
 
-        if not self.db_url or not self.db_url.startswith("sqlite:"):
+        if not self.db_url:
             raise ConfigurationError("Only SQLite databases have a filesystem path.")
-        raw = self.db_url.split("sqlite:///", 1)[-1]
-        return Path(raw)
+        return sqlite_path(self.db_url)
 
     @property
     def backup_dir(self) -> Path:
@@ -227,13 +248,18 @@ class AppConfig:
         base = cls(data_dir=directory)
         config_file = base.data_dir / "config.json"
         if not config_file.is_file():
-            base.ensure_directories()
+            try:
+                base.ensure_directories()
+            except OSError as exc:
+                raise _DataDirError(base.data_dir, exc) from exc
             return base
 
         try:
             raw = json.loads(config_file.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             raise ConfigurationError(f"Cannot read {config_file}: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise ConfigurationError(f"Cannot read {config_file}: expected a JSON object.")
 
         allowed = set(cls.__dataclass_fields__)
         if fixed_dir:
@@ -269,7 +295,10 @@ class AppConfig:
             raise ConfigurationError(f"config.json: {problem}")
         if merged.low_confidence >= merged.high_confidence:
             raise ConfigurationError("config.json: low_confidence must be less than high_confidence.")
-        merged.ensure_directories()
+        try:
+            merged.ensure_directories()
+        except OSError as exc:
+            raise _DataDirError(merged.data_dir, exc) from exc
         return merged
 
     @classmethod
@@ -284,12 +313,14 @@ class AppConfig:
         fixed_dir = data_dir is not None or bool(os.environ.get("OPENCOEUS_DATA_DIR"))
         try:
             return cls._load_from(chosen, fixed_dir=fixed_dir)
-        except OSError as exc:
+        except _DataDirError as exc:
+            if fixed_dir:
+                raise
             fallback = default_data_dir()
             if fallback == chosen:
-                raise ConfigurationError(f"Data directory {chosen} is not writable: {exc}") from exc
-            logger.warning("Data directory %s is not writable; using %s", chosen, fallback)
+                raise
+            logger.warning("Data directory %s is not writable; using %s", exc.directory, fallback)
             try:
                 return cls._load_from(fallback)
-            except OSError as nested:
-                raise ConfigurationError(f"Data directory {fallback} is not writable: {nested}") from nested
+            except _DataDirError as nested:
+                raise nested from exc

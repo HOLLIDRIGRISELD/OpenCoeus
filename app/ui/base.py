@@ -5,11 +5,51 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QThreadPool, Signal
+from PySide6.QtCore import QObject, QThreadPool, Signal, Slot
 from PySide6.QtWidgets import QWidget
 
 from app.services.context import AppContext
 from app.ui.workers import Task, TaskFunction
+
+
+class _TaskRelay(QObject):
+    """Receive a task's signals with the page as the owning Qt context.
+
+    Connecting a bare closure would leave Qt holding a callable that can outlive
+    the page. A relay parented to the page is destroyed with it, so Qt removes
+    the connections automatically.
+    """
+
+    def __init__(
+        self,
+        parent: QObject,
+        on_finished: Callable[[Any], None],
+        on_failed: Callable[[str], None],
+        on_cancelled: Callable[[], None],
+        on_progress: Callable[[Any], None] | None,
+    ) -> None:
+        super().__init__(parent)
+        self._on_finished = on_finished
+        self._on_failed = on_failed
+        self._on_cancelled = on_cancelled
+        self._on_progress = on_progress
+
+    @Slot(object)
+    def finished(self, result: object) -> None:
+        self._on_finished(result)
+
+    @Slot(str)
+    def failed(self, error: str) -> None:
+        self._on_failed(error)
+
+    @Slot()
+    def cancelled(self) -> None:
+        self._on_cancelled()
+
+    @Slot(object)
+    def progress(self, event: object) -> None:
+        if self._on_progress is not None:
+            self._on_progress(event)
 
 
 class BasePage(QWidget):
@@ -47,6 +87,7 @@ class BasePage(QWidget):
 
         def finish(result: object) -> None:
             self._tasks.discard(task)
+            relay.deleteLater()
             if on_done is not None:
                 on_done(result)
             else:
@@ -54,6 +95,7 @@ class BasePage(QWidget):
 
         def fail(error: str) -> None:
             self._tasks.discard(task)
+            relay.deleteLater()
             if on_failed is not None:
                 on_failed(error)
             else:
@@ -61,16 +103,20 @@ class BasePage(QWidget):
 
         def cancel() -> None:
             self._tasks.discard(task)
+            relay.deleteLater()
             if on_cancelled is not None:
                 on_cancelled()
             else:
                 self.message.emit(f"{label} cancelled.")
 
-        task.signals.finished.connect(finish)
-        task.signals.failed.connect(fail)
-        task.signals.cancelled.connect(cancel)
+        relay = _TaskRelay(self, finish, fail, cancel, on_progress)
+        task.signals.finished.connect(relay.finished)
+        task.signals.failed.connect(relay.failed)
+        task.signals.cancelled.connect(relay.cancelled)
         if on_progress is not None:
-            task.signals.progress.connect(on_progress)
+            task.signals.progress.connect(relay.progress)
+        # Keep the Python wrapper alive even if a callback drops the task.
+        task._relay = relay  # type: ignore[attr-defined]
         QThreadPool.globalInstance().start(task)
         return task
 

@@ -17,6 +17,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.core.config import sqlite_path
 from app.core.constants import DEFAULT_CATEGORIES, UNCLASSIFIED
 from app.core.exceptions import DatabaseError
 from app.core.logging_config import get_logger
@@ -68,10 +69,9 @@ class Database:
         echo: Log SQL statements (development only).
     """
 
-    _lock = threading.RLock()
-
     def __init__(self, url: str, echo: bool = False) -> None:
         self.url = url
+        self._lock = threading.RLock()
         self._is_memory = ":memory:" in url
         connect_args: dict[str, object] = {"check_same_thread": False, "timeout": 15}
         kwargs: dict[str, object] = {"echo": echo, "future": True}
@@ -441,7 +441,7 @@ class Database:
             except FileExistsError as exc:
                 raise DatabaseError(f"Backup already exists: {destination}") from exc
 
-            source = sqlite3.connect(self.url.split("sqlite:///", 1)[-1])
+            source = sqlite3.connect(str(sqlite_path(self.url)))
             try:
                 target = sqlite3.connect(str(destination))
                 try:
@@ -466,7 +466,7 @@ class Database:
             self._validate_backup(backup_file)
             if self._is_memory:
                 raise DatabaseError("In-memory databases cannot be restored.")
-            path = Path(self.url.split("sqlite:///", 1)[-1])
+            path = sqlite_path(self.url)
             self.engine.dispose()
 
             try:
@@ -507,7 +507,7 @@ class Database:
     def integrity_check(self) -> bool:
         """Run SQLite's ``PRAGMA integrity_check``."""
 
-        with self.engine.connect() as connection:
+        with self._lock, self.engine.connect() as connection:
             result = connection.execute(text("PRAGMA integrity_check")).scalar_one()
         return result == "ok"
 

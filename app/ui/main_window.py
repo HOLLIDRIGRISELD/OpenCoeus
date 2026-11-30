@@ -59,6 +59,7 @@ class MainWindow(QMainWindow):
         self.nav_buttons: dict[str, QPushButton] = {}
         self._current_key = "dashboard"
         self._dirty_pages: set[str] = set()
+        self._restoring = False
 
         self.setWindowTitle(f"{APP_NAME} — local-first file intelligence")
         self._size_for_screen()
@@ -299,12 +300,26 @@ class MainWindow(QMainWindow):
             if callable(cancel):
                 cancel()
 
-    def stop_for_restore(self) -> None:
-        """Freeze the app while the on-disk database is replaced."""
+    def stop_for_restore(self) -> bool:
+        """Freeze the app while the on-disk database is replaced.
+
+        Background tasks are cancelled and drained before the window is
+        disabled, so a ``True`` return means the live database is safe to
+        replace. Call :meth:`resume_after_restore` once the restore has
+        finished (or failed) to hand control back to the user.
+        """
 
         self.cancel_tasks()
         QThreadPool.globalInstance().waitForDone()
+        self._restoring = True
         self.setEnabled(False)
+        return True
+
+    def resume_after_restore(self) -> None:
+        """Re-enable the window after a restore attempt settled."""
+
+        self._restoring = False
+        self.setEnabled(True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.cancel_tasks()

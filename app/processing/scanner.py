@@ -110,6 +110,9 @@ class FileScanner:
             pattern.lower() for pattern in self.options.custom_patterns
         )
         self._included_folders = {name.lower() for name in self.options.included_folders}
+        self._excluded_paths = {
+            Path(path).expanduser().resolve() for path in self.options.excluded_paths
+        }
 
     @staticmethod
     def _matches_pattern(name: str, patterns: tuple[str, ...]) -> bool:
@@ -151,10 +154,13 @@ class FileScanner:
 
         discovered = 0
         skipped = 0
+        terminated = False
         visited_dirs: set[tuple[int, int]] = set()
 
         def walk(directory: Path) -> Iterator[ScannedFile]:
-            nonlocal discovered, skipped
+            nonlocal discovered, skipped, terminated
+            if terminated:
+                return
             if cancel_event is not None and cancel_event.is_set():
                 raise ScanCancelled
             try:
@@ -187,6 +193,8 @@ class FileScanner:
                 return
 
             for entry in ordered_entries:
+                if terminated:
+                    return
                 if cancel_event is not None and cancel_event.is_set():
                     raise ScanCancelled
                 path = Path(entry.path)
@@ -205,7 +213,7 @@ class FileScanner:
                         if self._included_folders and entry.name.lower() not in self._included_folders:
                             skipped += 1
                             continue
-                        if path.resolve() in self.options.excluded_paths:
+                        if path.resolve() in self._excluded_paths:
                             skipped += 1
                             continue
                         if self.options.recursive:
@@ -214,7 +222,7 @@ class FileScanner:
                     if not entry.is_file(follow_symlinks=self.options.follow_symlinks):
                         continue
 
-                    if path in self.options.excluded_paths:
+                    if path.resolve() in self._excluded_paths:
                         skipped += 1
                         continue
                     if self._matches_pattern(path.name, self._custom_patterns):
@@ -237,6 +245,7 @@ class FileScanner:
                         progress(ScanProgress(discovered, str(directory), skipped))
                     yield scanned
                     if self.options.max_files and discovered >= self.options.max_files:
+                        terminated = True
                         return
                 except OSError as exc:
                     skipped += 1

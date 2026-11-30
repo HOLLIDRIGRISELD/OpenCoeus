@@ -212,9 +212,11 @@ class ScannerPage(BasePage):
             on_done=self._scan_done,
             on_failed=self._scan_failed,
             on_cancelled=lambda: self._on_cancelled("Scan"),
+            on_progress=self._on_progress,
         )
 
     def _scan_done(self, report: object) -> None:
+        self._scan_task = None
         self._set_scan_busy(False)
         self.scan_progress.setValue(self.scan_progress.maximum())
         summary = getattr(report, "summary", lambda: "Scan finished.")()
@@ -227,6 +229,7 @@ class ScannerPage(BasePage):
         self.library_changed.emit()
 
     def _scan_failed(self, error: str) -> None:
+        self._scan_task = None
         self._set_scan_busy(False)
         self._log(f"Scan failed: {error}")
         QMessageBox.critical(self, "Scan failed", error)
@@ -254,9 +257,11 @@ class ScannerPage(BasePage):
             on_done=self._analysis_done,
             on_failed=self._analysis_failed,
             on_cancelled=lambda: self._on_cancelled("Analysis"),
+            on_progress=self._on_progress,
         )
 
     def _analysis_done(self, report: object) -> None:
+        self._analyse_task = None
         self._set_analyse_busy(False)
         self.analyse_progress.setValue(self.analyse_progress.maximum())
         summary = getattr(report, "summary", lambda: "Analysis finished.")()
@@ -269,31 +274,40 @@ class ScannerPage(BasePage):
         for file_id, error in errors[:8]:
             self._log(f"  ! file {file_id}: {error}")
         self.review_button.setEnabled(True)
+        self.refresh()
         self.library_changed.emit()
 
     def _analysis_failed(self, error: str) -> None:
+        self._analyse_task = None
         self._set_analyse_busy(False)
         self._log(f"Analysis failed: {error}")
         QMessageBox.critical(self, "Analysis failed", error)
 
     def _on_cancelled(self, label: str) -> None:
         if label == "Scan":
+            self._scan_task = None
             self._set_scan_busy(False)
             self.scan_progress.setRange(0, 100)
             self.scan_status.setText("Scan cancelled; discovered files were kept.")
         else:
+            self._analyse_task = None
             self._set_analyse_busy(False)
             self.analyse_progress.setRange(0, 100)
             self.analyse_status.setText("Analysis cancelled; completed files were kept.")
         self._log(f"{label} cancelled.")
+        self.refresh()
         self.library_changed.emit()
 
     def refresh(self) -> None:
-        root = self.ctx.settings.organisation_root
-        if root and not self.path_edit.text().strip():
-            self.path_edit.setText(str(root))
-        self.llm_check.setChecked(bool(self.ctx.settings.enable_llm))
-        has_files = self.ctx.stats().total_files > 0
+        try:
+            root = self.ctx.settings.organisation_root
+            if root and not self.path_edit.text().strip():
+                self.path_edit.setText(str(root))
+            self.llm_check.setChecked(bool(self.ctx.settings.enable_llm))
+            has_files = self.ctx.stats().total_files > 0
+        except Exception as exc:
+            self.message.emit(f"Could not refresh the scanner page: {exc}")
+            return
         for button, primary in (
             (self.scan_button, not has_files),
             (self.analyse_button, has_files),

@@ -105,12 +105,13 @@ def test_config_rejects_invalid_values_with_key_specific_error(
         AppConfig.load()
 
 
-def test_unwritable_dir_falls_back(tmp_path: Path, monkeypatch) -> None:
+def test_explicit_unwritable_dir_does_not_fall_back(tmp_path: Path, monkeypatch) -> None:
     blocker = tmp_path / "blocker"
     blocker.write_text("x", encoding="utf-8")
     monkeypatch.delenv("OPENCOEUS_DATA_DIR", raising=False)
     monkeypatch.setattr("app.core.config.default_data_dir", lambda: tmp_path / "fallback")
-    assert AppConfig.load(blocker / "child").data_dir == tmp_path / "fallback"
+    with pytest.raises(ConfigurationError):
+        AppConfig.load(blocker / "child")
 
 
 def test_all_unwritable_raises(tmp_path: Path, monkeypatch) -> None:

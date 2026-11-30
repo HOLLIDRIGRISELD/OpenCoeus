@@ -135,10 +135,14 @@ def move_no_overwrite(
             raise
 
     try:
-        shutil.copy2(source, destination)
-        with destination.open("rb+") as handle:
-            handle.flush()
-            os.fsync(handle.fileno())
+        # Copy contents with a writable destination handle first. shutil.copy2
+        # would apply read-only permissions before we fsync, which then makes
+        # opening the copied file for rb+ fail on cross-device moves.
+        with source.open("rb") as src, destination.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.fsync(dst.fileno())
+        shutil.copystat(source, destination)
         if verify_copy_hash and expected_hash:
             copied = sha256_file(destination)
             if copied != expected_hash:

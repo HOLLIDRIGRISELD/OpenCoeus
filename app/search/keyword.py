@@ -15,7 +15,7 @@ from sqlalchemy import text
 from app.domain.models import SearchHit
 from app.infrastructure.database import Database
 
-_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]*")
+_TOKEN = re.compile(r"[^\W_][\w-]*", re.UNICODE)
 _STOPWORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is", "it",
     "my", "of", "on", "or", "that", "the", "this", "to", "with", "find", "show", "me",
@@ -35,8 +35,9 @@ def build_match_expression(query: str) -> KeywordQuery:
     selected = meaningful or tokens
     if not selected:
         return KeywordQuery("", [])
-    expression = " OR ".join(f'"{token}"' for token in dict.fromkeys(selected[:12]))
-    return KeywordQuery(expression, list(dict.fromkeys(selected)))
+    unique = list(dict.fromkeys(selected))
+    expression = " OR ".join(f'"{token}"' for token in unique[:12])
+    return KeywordQuery(expression, unique)
 
 
 class KeywordSearch:
@@ -74,7 +75,8 @@ class KeywordSearch:
         hits: list[SearchHit] = []
         for row in rows:
             raw_rank = float(row["rank"] or 0.0)
-            score = 1.0 / (1.0 + abs(raw_rank))
+            magnitude = max(0.0, -raw_rank)
+            score = magnitude / (1.0 + magnitude)
             snippet = (row["content_snippet"] or "").strip() or (row["name_snippet"] or "").strip()
             hits.append(
                 SearchHit(

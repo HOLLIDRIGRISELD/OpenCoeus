@@ -100,6 +100,7 @@ class DashboardPage(BasePage):
             "Each session starts empty. On the Scanner page, choose a folder, scan it, "
             "then analyse the files."
         )
+        self._empty_hint_text = self.empty_hint.text()
         self.empty_hint.setProperty("role", "surface")
         self.empty_hint.setWordWrap(True)
         layout.addWidget(self.empty_hint)
@@ -133,6 +134,15 @@ class DashboardPage(BasePage):
             self.stats_grid.addWidget(card, index // columns, index % columns)
 
     def refresh(self) -> None:
+        try:
+            self._refresh()
+        except Exception as exc:
+            self.empty_hint.setText(f"Dashboard could not be loaded: {exc}")
+            self.empty_hint.setVisible(True)
+            self.message.emit(f"Could not refresh the dashboard: {exc}")
+
+    def _refresh(self) -> None:
+        self.empty_hint.setText(self._empty_hint_text)
         stats = self.ctx.stats()
         counts = self.ctx.analyses.active_file_counts()
         stats.total_files = counts["total"]

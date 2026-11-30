@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.infrastructure.database import Database
 from app.infrastructure.models import AnalysisCacheEntry, FileFingerprint
+from app.infrastructure.repositories._helpers import iter_chunks, row_chunk_size
 
 
 class FileFingerprintRepository:
@@ -22,9 +24,16 @@ class FileFingerprintRepository:
         self._db = db
 
     def all_for_root(self, root: str) -> dict[str, tuple[int, int, str]]:
+        base = root.rstrip("/\\")
+        prefix = f"{base}{os.sep}" if base else os.sep
         with self._db.session() as session:
             rows = session.scalars(
-                select(FileFingerprint).where(FileFingerprint.path.startswith(root))
+                select(FileFingerprint).where(
+                    or_(
+                        FileFingerprint.path == base,
+                        FileFingerprint.path.startswith(prefix),
+                    )
+                )
             ).all()
             return {
                 row.path: (row.size, row.mtime_ns, row.sha256)
@@ -34,21 +43,22 @@ class FileFingerprintRepository:
     def set_many(self, items: Sequence[tuple[str, int, int, str]]) -> None:
         if not items:
             return
-        values = [
-            {"path": path, "size": size, "mtime_ns": mtime_ns, "sha256": sha256}
-            for path, size, mtime_ns, sha256 in items
-        ]
-        statement = sqlite_insert(FileFingerprint).values(values)
-        statement = statement.on_conflict_do_update(
-            index_elements=["path"],
-            set_={
-                "size": statement.excluded.size,
-                "mtime_ns": statement.excluded.mtime_ns,
-                "sha256": statement.excluded.sha256,
-            },
-        )
         with self._db.session() as session:
-            session.execute(statement)
+            for chunk in iter_chunks(items, row_chunk_size(4)):
+                values = [
+                    {"path": path, "size": size, "mtime_ns": mtime_ns, "sha256": sha256}
+                    for path, size, mtime_ns, sha256 in chunk
+                ]
+                statement = sqlite_insert(FileFingerprint).values(values)
+                statement = statement.on_conflict_do_update(
+                    index_elements=["path"],
+                    set_={
+                        "size": statement.excluded.size,
+                        "mtime_ns": statement.excluded.mtime_ns,
+                        "sha256": statement.excluded.sha256,
+                    },
+                )
+                session.execute(statement)
 
 
 class AnalysisCacheRepository:
@@ -58,8 +68,8 @@ class AnalysisCacheRepository:
         self._db = db
 
     def all_keys(self) -> set[str]:
-        with self._db.engine.connect() as connection:
-            return set(connection.execute(select(AnalysisCacheEntry.key)).scalars())
+        with self._db.session() as session:
+            return set(session.scalars(select(AnalysisCacheEntry.key)))
 
     def get(self, key: str) -> tuple[dict[str, Any], list[np.ndarray]] | None:
         with self._db.session() as session:

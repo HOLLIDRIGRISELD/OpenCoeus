@@ -34,6 +34,7 @@ from app.core.progress import (
 )
 from app.domain.enums import PlanStatus
 from app.domain.models import OperationResult, PlanItemView, PlannedAction, PlanSummary
+from app.infrastructure.database import Database
 from app.infrastructure.repositories.analysis import AnalysisRepository
 from app.infrastructure.repositories.batches import (
     COMPLETED,
@@ -95,7 +96,9 @@ class OrganisationService:
         indexer: SearchIndexer,
         batches: BatchRepository,
         holding_root: Path,
+        db: Database | None = None,
     ) -> None:
+        self._db = db
         self._files = files
         self._analyses = analyses
         self._operations = operations
@@ -451,7 +454,7 @@ class OrganisationService:
                     check = guard.check_destination(
                         destination, source=source, occupied=claimed, vacating=vacating
                     )
-                    claimed.add(str(destination.resolve(strict=False)).lower())
+                    claimed.add(path_key(destination))
                     source_errors = [
                         issue for issue in guard.check_source(source) if issue.is_error
                     ]
@@ -540,6 +543,12 @@ class OrganisationService:
             if action.plan_item_id in items_by_id and action.conflict is None
         ]
         if not items:
+            remaining = [item for item in plan_items if item.status != "completed"]
+            if any(conflicts[item.id] is not None for item in remaining):
+                # A plan blocked by conflicts has not been applied; do not
+                # report it as successfully completed.
+                self._operations.update_plan_status(plan_id, PlanStatus.FAILED)
+                return BatchResult(FAILED)
             batch_id = self._batches.create(plan_id, self._holding_root)
             self._batches.set_state(batch_id, COMPLETED)
             self._operations.update_plan_status(plan_id, PlanStatus.COMPLETED)
@@ -641,7 +650,10 @@ class OrganisationService:
                     raise
         except Exception as exc:
             final_state = FAILED
-            logger.exception("Batch %s failed: %s", batch_id, exc)
+            if isinstance(exc, OperationCancelled):
+                logger.info("Batch %s cancelled: %s", batch_id, exc)
+            else:
+                logger.exception("Batch %s failed: %s", batch_id, exc)
             for record in reversed(self._batches.items_for_batch(batch_id)):
                 reached_final = record.state == COMPLETED
                 if reached_final:
@@ -692,8 +704,22 @@ class OrganisationService:
                     self._analyses.set_suggestion_status_for_file(
                         record.file_id, SUGGESTION_ACCEPTED
                     )
+                    try:
+                        self._indexer.index_file(record.file_id)
+                    except Exception:
+                        logger.exception(
+                            "Could not restore search index for %s", record.original_path
+                        )
                     if plan_item_id is not None:
                         self._operations.set_item_status(plan_item_id, "pending")
+            if isinstance(exc, OperationCancelled):
+                # A user cancellation still rolls back staged files, but leaves
+                # the plan resumable instead of reporting it as a failure.
+                self._operations.update_plan_status(
+                    plan_id, PlanStatus.PARTIALLY_COMPLETED if completed else PlanStatus.APPROVED
+                )
+                self._batches.set_state(batch_id, final_state)
+                raise
             self._operations.update_plan_status(plan_id, PlanStatus.FAILED)
         else:
             self._operations.update_plan_status(plan_id, PlanStatus.COMPLETED)

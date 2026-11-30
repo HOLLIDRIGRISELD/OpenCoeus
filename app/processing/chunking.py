@@ -31,6 +31,16 @@ class ChunkingConfig:
     min_chars: int = 200
     max_chunks: int = 96
 
+    def __post_init__(self) -> None:
+        if self.target_chars <= 0:
+            raise ValueError("target_chars must be greater than zero")
+        if self.overlap_chars < 0:
+            raise ValueError("overlap_chars must not be negative")
+        if self.min_chars < 0:
+            raise ValueError("min_chars must not be negative")
+        if self.max_chunks < 1:
+            raise ValueError("max_chunks must be at least one")
+
 
 def chunk_text(text: str, config: ChunkingConfig | None = None) -> list[DocumentChunk]:
     """Split text into overlapping chunks on paragraph and sentence boundaries."""
@@ -72,7 +82,7 @@ def chunk_text(text: str, config: ChunkingConfig | None = None) -> list[Document
 
     if len(overlapped) > config.max_chunks:
         if config.max_chunks == 1:
-            selected = [overlapped[-1]]
+            selected = [overlapped[0]]
         else:
             last = len(overlapped) - 1
             indices = sorted(

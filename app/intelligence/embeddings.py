@@ -111,20 +111,22 @@ class HashingEmbeddingBackend:
         }
         self._unseen_weight = 1.0 + float(np.log(1.0 + total))
         self._feature_cache: OrderedDict[str, tuple[int, float]] = OrderedDict()
+        self._feature_lock = threading.Lock()
 
     def _cached_feature(self, feature: str) -> tuple[int, float]:
-        cached = self._feature_cache.get(feature)
-        if cached is not None:
-            self._feature_cache.move_to_end(feature)
+        with self._feature_lock:
+            cached = self._feature_cache.get(feature)
+            if cached is not None:
+                self._feature_cache.move_to_end(feature)
+                return cached
+            digest = hashlib.blake2b(feature.encode("utf-8"), digest_size=8).digest()
+            bucket = int.from_bytes(digest[:4], "little") % self.dimension
+            sign = 1.0 if digest[4] & 1 else -1.0
+            cached = (bucket, sign * self.idf_weight(feature))
+            self._feature_cache[feature] = cached
+            if len(self._feature_cache) > _CACHE_LIMIT:
+                self._feature_cache.popitem(last=False)
             return cached
-        digest = hashlib.blake2b(feature.encode("utf-8"), digest_size=8).digest()
-        bucket = int.from_bytes(digest[:4], "little") % self.dimension
-        sign = 1.0 if digest[4] & 1 else -1.0
-        cached = (bucket, sign * self.idf_weight(feature))
-        self._feature_cache[feature] = cached
-        if len(self._feature_cache) > _CACHE_LIMIT:
-            self._feature_cache.popitem(last=False)
-        return cached
 
     def idf_weight(self, feature: str) -> float:
         """Return the corpus IDF weight for a hashed feature."""
@@ -182,6 +184,39 @@ class SentenceTransformerBackend:
         return np.asarray(vectors, dtype=np.float32)
 
 
+class _HashedVectorCache(OrderedDict[str, np.ndarray]):
+    """LRU cache that stores vectors under SHA-256 text hashes.
+
+    Raw text is accepted at the boundary for backward compatibility, but the
+    stored keys are always digests so long document text is not retained twice.
+    """
+
+    def __contains__(self, key: object) -> bool:
+        return super().__contains__(key) or (
+            isinstance(key, str) and super().__contains__(sha256_text(key))
+        )
+
+    def __getitem__(self, key: str) -> np.ndarray:
+        if super().__contains__(key):
+            return super().__getitem__(key)
+        return super().__getitem__(sha256_text(key))
+
+    def __setitem__(self, key: str, value: np.ndarray) -> None:
+        super().__setitem__(sha256_text(key), value)
+
+    def __delitem__(self, key: str) -> None:
+        if super().__contains__(key):
+            super().__delitem__(key)
+        else:
+            super().__delitem__(sha256_text(key))
+
+    def move_to_end(self, key: str, last: bool = True) -> None:
+        if super().__contains__(key):
+            super().move_to_end(key, last=last)
+        else:
+            super().move_to_end(sha256_text(key), last=last)
+
+
 class EmbeddingEngine:
     """Facade that selects a backend and caches per-text vectors.
 
@@ -212,7 +247,7 @@ class EmbeddingEngine:
         self._backend = backend
         self._persistent_cache = cache
         self._cache_limit = max(1, cache_limit)
-        self._cache: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._cache: OrderedDict[str, np.ndarray] = _HashedVectorCache()
         self._lock = threading.RLock()
         self._backend_lock = threading.Lock()
 

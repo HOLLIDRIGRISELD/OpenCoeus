@@ -170,7 +170,6 @@ class FileOperationExecutor:
         plan_id: int | None,
         actual_source: Path,
     ) -> tuple[OperationResult, list[Path]]:
-        source = Path(action.source_path)
         destination = Path(action.destination_path)
 
         if action.conflict:
@@ -179,7 +178,7 @@ class FileOperationExecutor:
                 OperationResult(
                     file_id=action.file_id,
                     action=action.action,
-                    source_path=source,
+                    source_path=actual_source,
                     destination_path=destination,
                     success=False,
                     message=f"Skipped: {action.conflict}",
@@ -188,13 +187,13 @@ class FileOperationExecutor:
                 [],
             )
 
-        if str(source) == str(destination):
+        if str(actual_source) == str(destination):
             self._mark_item(action, "skipped")
             return (
                 OperationResult(
                     file_id=action.file_id,
                     action=action.action,
-                    source_path=source,
+                    source_path=actual_source,
                     destination_path=destination,
                     success=False,
                     message="Skipped: no change required.",
@@ -210,7 +209,7 @@ class FileOperationExecutor:
                 OperationResult(
                     file_id=action.file_id,
                     action=action.action,
-                    source_path=source,
+                    source_path=actual_source,
                     destination_path=destination,
                     success=False,
                     message=f"Skipped: {destination_check.message}",
@@ -226,7 +225,7 @@ class FileOperationExecutor:
                 OperationResult(
                     file_id=action.file_id,
                     action=action.action,
-                    source_path=source,
+                    source_path=actual_source,
                     destination_path=destination,
                     success=False,
                     message=source_errors[0].message,
@@ -252,7 +251,7 @@ class FileOperationExecutor:
                 OperationResult(
                     file_id=action.file_id,
                     action=action.action,
-                    source_path=source,
+                    source_path=actual_source,
                     destination_path=destination,
                     success=False,
                     message=f"Could not read the source file: {exc}",
@@ -267,7 +266,7 @@ class FileOperationExecutor:
                 OperationResult(
                     file_id=action.file_id,
                     action=action.action,
-                    source_path=source,
+                    source_path=actual_source,
                     destination_path=destination,
                     success=False,
                     message=f"Source changed since it was scanned: {actual_source}",
@@ -279,7 +278,7 @@ class FileOperationExecutor:
         operation_id = self._operations.record_operation(
             file_id=action.file_id,
             operation_type=action.action,
-            source_path=source,
+            source_path=actual_source,
             destination_path=destination,
             original_hash=original_hash,
             plan_item_id=action.plan_item_id,
@@ -320,7 +319,7 @@ class FileOperationExecutor:
                 OperationResult(
                     file_id=action.file_id,
                     action=action.action,
-                    source_path=source,
+                    source_path=actual_source,
                     destination_path=destination,
                     success=True,
                     operation_id=operation_id,
@@ -349,7 +348,7 @@ class FileOperationExecutor:
                 OperationResult(
                     file_id=action.file_id,
                     action=action.action,
-                    source_path=source,
+                    source_path=actual_source,
                     destination_path=destination,
                     success=False,
                     operation_id=operation_id,

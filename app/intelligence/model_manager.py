@@ -51,9 +51,10 @@ class ModelManager:
             embedding_available = True
             try:
                 backend = self.embeddings.backend
-                detail = (
-                    f"{backend.name} ({'semantic' if backend.is_semantic else 'deterministic fallback'})"
-                )
+                kind = "semantic" if backend.is_semantic else "deterministic fallback"
+                if not self.prefer_transformer:
+                    kind += ", transformer disabled by settings"
+                detail = f"{backend.name} ({kind})"
             except Exception as exc:
                 embedding_available = False
                 detail = f"Embedding backend failed to load: {exc}"
@@ -75,12 +76,14 @@ class ModelManager:
             llm_available, llm_detail = self.llm.health()
         else:
             llm_available, llm_detail = self.llm.enabled, "Not probed"
+        if not llm_available:
+            llm_detail += " Filename generation falls back to deterministic templates."
         statuses.append(
             CapabilityStatus(
                 "llm",
                 "Local language model",
                 llm_available,
-                llm_detail + " Filename generation falls back to deterministic templates.",
+                llm_detail,
             )
         )
 

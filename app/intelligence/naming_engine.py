@@ -73,7 +73,7 @@ class FilenameValidator:
             cleaned_stem = f"{cleaned_stem}{FILENAME_SEPARATOR}document"
             warnings.append("The name is reserved by Windows and was adjusted.")
 
-        available = self.max_length - len(suffix)
+        available = max(1, self.max_length - len(suffix))
         if len(cleaned_stem) > available:
             cleaned_stem = cleaned_stem[:available].rstrip("._- ")
             warnings.append(f"The filename was shortened to {self.max_length} characters.")

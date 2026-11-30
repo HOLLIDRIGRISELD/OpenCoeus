@@ -134,6 +134,7 @@ class HistoryPage(BasePage):
         self.maintenance_output.setWordWrap(True)
         maintenance_card.add(self.maintenance_output)
         layout.addWidget(maintenance_card)
+        self._refresh_backups()
 
     def _set_busy(self, busy: bool) -> None:
         blocked = busy or self.has_running_tasks()
@@ -333,7 +334,14 @@ class HistoryPage(BasePage):
 
         window = self.window()
         if window is not None and hasattr(window, "stop_for_restore"):
-            window.stop_for_restore()
+            proceed = window.stop_for_restore()
+            if proceed is False:
+                QMessageBox.warning(
+                    self,
+                    "Restore postponed",
+                    "Background work is still finishing. Try the restore again in a moment.",
+                )
+                return
 
         def work(_progress, _cancel):  # type: ignore[no-untyped-def]
             return self.ctx.recovery.restore(backup)
@@ -351,7 +359,9 @@ class HistoryPage(BasePage):
 
         def failed(error: str) -> None:
             self._set_busy(False)
-            if window is not None and hasattr(window, "setEnabled"):
+            if window is not None and hasattr(window, "resume_after_restore"):
+                window.resume_after_restore()
+            elif window is not None and hasattr(window, "setEnabled"):
                 window.setEnabled(True)
             QMessageBox.critical(self, "Restore failed", error)
 

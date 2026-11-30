@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 from app.intelligence.entities import extract_document_type, extract_organisation
@@ -274,7 +275,7 @@ def _extract_type(
     content_type = _normalise_type(extract_document_type(text, None) or "")
     if content_type:
         return content_type, True
-    for keyword in keywords[:8]:
+    for keyword in islice(keywords, 8):
         normalised = _normalise_type(str(keyword))
         if normalised:
             return normalised, False
@@ -381,12 +382,16 @@ def _extension_for(
 
 
 def _safe_filename(stem: str, extension: str) -> str:
+    if not stem.strip(" ._-"):
+        stem = "Document"
     candidate = f"{stem}{extension}"
     probe = candidate.replace("-", "_").replace(" ", "_")
     result = _VALIDATOR.validate(probe)
-    if not result.valid:
-        return result.filename
-    return candidate
+    if result.valid:
+        normalised = re.sub(r"\s+", " ", candidate.replace("-", " ").replace("_", " "))
+        if result.filename == normalised:
+            return candidate
+    return result.filename
 
 
 def _unique(

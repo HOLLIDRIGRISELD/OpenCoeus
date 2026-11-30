@@ -233,6 +233,8 @@ class RecommendationsPage(BasePage):
         self._last_detail_id = -1
         self._refresh_suggestions()
         self._refresh_categories()
+        if self.tabs.currentIndex() == 1:
+            self.load_duplicates()
 
     def _on_tab_changed(self, index: int) -> None:
         if index == 1:
@@ -335,7 +337,8 @@ class RecommendationsPage(BasePage):
     def _refresh_categories(self) -> None:
         try:
             categories = self.ctx.analyses.category_paths()
-        except Exception:
+        except Exception as exc:
+            self.message.emit(f"Could not load categories: {exc}")
             categories = []
         current = self.category_combo.currentText()
         self._loading = True
@@ -507,10 +510,10 @@ class RecommendationsPage(BasePage):
             return False
 
         try:
-            if category != (detail.category or ""):
+            if category != (detail.category or UNCLASSIFIED):
                 self.ctx.recommendations.set_category(self._current_id, category)
                 changed = True
-            if folder and folder != category:
+            if folder and folder != (detail.suggested_folder or detail.category or ""):
                 result = self.ctx.recommendations.set_folder(self._current_id, folder)
                 if not result.ok:
                     self._show_problems(result.problems)
@@ -577,7 +580,7 @@ class RecommendationsPage(BasePage):
             and self.folder_edit.text().strip().replace("\\", "/")
             == (detail.suggested_folder or detail.category or "")
             and (self.category_combo.currentText().strip() or UNCLASSIFIED)
-            == (detail.category or "")
+            == (detail.category or UNCLASSIFIED)
         ):
             return True
         return self._apply_edits()
@@ -668,7 +671,8 @@ class RecommendationsPage(BasePage):
         if not path.exists():
             QMessageBox.warning(self, "File missing", f"{path} no longer exists.")
             return
-        open_file(path)
+        if not open_file(path):
+            QMessageBox.information(self, "Could not open", f"No application opened {path}.")
 
     def _reveal_file(self) -> None:
         path = self._detail_path()

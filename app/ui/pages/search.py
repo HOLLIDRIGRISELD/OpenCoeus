@@ -295,7 +295,8 @@ class SearchPage(BasePage):
         if not path.exists():
             QMessageBox.warning(self, "File missing", f"{path} no longer exists.")
             return
-        open_file(path)
+        if not open_file(path):
+            QMessageBox.information(self, "Could not open", f"No application opened {path}.")
 
     def _reveal_selected(self) -> None:
         path = self._selected_path()

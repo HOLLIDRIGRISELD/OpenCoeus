@@ -10,6 +10,11 @@ from sqlalchemy.dialects.sqlite import insert
 
 from app.infrastructure.database import Database
 from app.infrastructure.models import EmbeddingCacheBlob, EmbeddingCacheEntry
+from app.infrastructure.repositories._helpers import (
+    SQLITE_BIND_CHUNK,
+    iter_chunks,
+    row_chunk_size,
+)
 
 
 class EmbeddingCacheRepository:
@@ -29,32 +34,36 @@ class EmbeddingCacheRepository:
         if not text_hashes:
             return {}
         requested = list(dict.fromkeys(text_hashes))
+        result: dict[str, np.ndarray] = {}
         with self._db.session() as session:
-            rows = session.scalars(
-                select(EmbeddingCacheBlob).where(
-                    EmbeddingCacheBlob.model_name == model_name,
-                    EmbeddingCacheBlob.text_hash.in_(requested),
+            for chunk in iter_chunks(requested, SQLITE_BIND_CHUNK - 1):
+                rows = session.scalars(
+                    select(EmbeddingCacheBlob).where(
+                        EmbeddingCacheBlob.model_name == model_name,
+                        EmbeddingCacheBlob.text_hash.in_(chunk),
+                    )
+                ).all()
+                result.update(
+                    {
+                        row.text_hash: np.frombuffer(row.vector, dtype="<f8")
+                        for row in rows
+                        if len(row.vector) == row.dimension * 8
+                    }
                 )
-            ).all()
-            result = {
-                row.text_hash: np.frombuffer(row.vector, dtype="<f8")
-                for row in rows
-                if len(row.vector) == row.dimension * 8
-            }
-            legacy = session.scalars(
-                select(EmbeddingCacheEntry).where(
-                    EmbeddingCacheEntry.model_name == model_name,
-                    EmbeddingCacheEntry.text_hash.in_(requested),
+                legacy = session.scalars(
+                    select(EmbeddingCacheEntry).where(
+                        EmbeddingCacheEntry.model_name == model_name,
+                        EmbeddingCacheEntry.text_hash.in_(chunk),
+                    )
+                ).all()
+                result.update(
+                    {
+                        row.text_hash: np.asarray(row.vector, dtype=np.float32)
+                        for row in legacy
+                        if row.text_hash not in result and len(row.vector) == row.dimension
+                    }
                 )
-            ).all()
-            result.update(
-                {
-                    row.text_hash: np.asarray(row.vector, dtype=np.float32)
-                    for row in legacy
-                    if row.text_hash not in result and len(row.vector) == row.dimension
-                }
-            )
-            return result
+        return result
 
     def set_many(self, model_name: str, vectors: Mapping[str, np.ndarray]) -> None:
         if not vectors:
@@ -68,16 +77,17 @@ class EmbeddingCacheRepository:
             }
             for text_hash, vector in vectors.items()
         ]
-        statement = insert(EmbeddingCacheBlob).values(payload)
-        statement = statement.on_conflict_do_update(
-            index_elements=["model_name", "text_hash"],
-            set_={
-                "dimension": statement.excluded.dimension,
-                "vector": statement.excluded.vector,
-            },
-        )
         with self._db.session() as session:
-            session.execute(statement)
+            for chunk in iter_chunks(payload, row_chunk_size(4)):
+                chunk_statement = insert(EmbeddingCacheBlob).values(chunk)
+                chunk_statement = chunk_statement.on_conflict_do_update(
+                    index_elements=["model_name", "text_hash"],
+                    set_={
+                        "dimension": chunk_statement.excluded.dimension,
+                        "vector": chunk_statement.excluded.vector,
+                    },
+                )
+                session.execute(chunk_statement)
 
     def prune(self, max_entries: int = 10_000) -> int:
         limit = max(1, max_entries)
@@ -108,18 +118,14 @@ class EmbeddingCacheRepository:
             rows = session.execute(oldest).all()
             blob_ids = [row.id for row in rows if row.source == "blob"]
             legacy_ids = [row.id for row in rows if row.source == "legacy"]
-            deleted = (
-                session.execute(
-                    delete(EmbeddingCacheBlob).where(EmbeddingCacheBlob.id.in_(blob_ids))
-                ).rowcount
-                if blob_ids
-                else 0
-            )
-            legacy = (
-                session.execute(
-                    delete(EmbeddingCacheEntry).where(EmbeddingCacheEntry.id.in_(legacy_ids))
-                ).rowcount
-                if legacy_ids
-                else 0
-            )
-            return int(deleted or 0) + int(legacy or 0)
+            deleted = 0
+            for chunk in iter_chunks(blob_ids, SQLITE_BIND_CHUNK - 1):
+                deleted += session.execute(
+                    delete(EmbeddingCacheBlob).where(EmbeddingCacheBlob.id.in_(chunk))
+                ).rowcount or 0
+            legacy = 0
+            for chunk in iter_chunks(legacy_ids, SQLITE_BIND_CHUNK - 1):
+                legacy += session.execute(
+                    delete(EmbeddingCacheEntry).where(EmbeddingCacheEntry.id.in_(chunk))
+                ).rowcount or 0
+            return int(deleted) + int(legacy)

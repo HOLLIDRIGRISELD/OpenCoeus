@@ -206,6 +206,7 @@ class AppContext:
             self.indexer,
             self.batches,
             self.config.data_dir / "holding",
+            self.db,
         )
         self.search = SearchService(
             keyword, semantic, hybrid, self.analyses, self.embeddings, self.settings

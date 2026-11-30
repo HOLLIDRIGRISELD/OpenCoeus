@@ -35,7 +35,9 @@ class Task(QRunnable):
         self.label = label
         self.signals = WorkerSignals()
         self._token = CancellationToken()
-        self.setAutoDelete(True)
+        # The page keeps a Python reference for the lifetime of the task, so Qt
+        # must not delete the C++ object as soon as ``run`` returns.
+        self.setAutoDelete(False)
 
     def cancel(self) -> None:
         self._token.cancel(wait=False)

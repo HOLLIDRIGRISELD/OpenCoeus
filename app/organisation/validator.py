@@ -208,6 +208,17 @@ class PathGuard:
 
         check.issues.extend(self.check_filename(candidate.name))
 
+        # Validate every generated relative folder component, not just the
+        # final filename, while still allowing existing folders on disk.
+        try:
+            relative_folder = candidate.relative_to(self.root).parent
+        except ValueError:
+            relative_folder = candidate.parent
+        for component in relative_folder.parts:
+            if component in ("", "."):
+                continue
+            check.issues.extend(self.check_filename(component))
+
         if len(str(candidate)) > self.max_path_length:
             check.issues.append(
                 Issue("path_too_long", "The destination path is too long for this filesystem.")
@@ -226,7 +237,7 @@ class PathGuard:
                 break
             parent = parent.parent
 
-        if candidate.exists():
+        if os.path.lexists(candidate):
             same_file = False
             if source is not None:
                 try:

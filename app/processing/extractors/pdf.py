@@ -8,7 +8,7 @@ import pymupdf
 
 from app.core.exceptions import ExtractionError
 from app.domain.models import ExtractionResult
-from app.processing.extractors.base import BaseExtractor
+from app.processing.extractors.base import MAX_TEXT_CHARS, BaseExtractor
 
 
 class PdfExtractor(BaseExtractor):
@@ -35,11 +35,19 @@ class PdfExtractor(BaseExtractor):
             metadata = document.metadata or {}
             pages: list[str] = []
             empty_pages = 0
+            total_chars = 0
+            truncated = False
             for page in document:
+                if total_chars >= MAX_TEXT_CHARS:
+                    truncated = True
+                    break
                 page_text = page.get_text("text") or ""
                 if len(page_text.strip()) < 20:
                     empty_pages += 1
+                if pages:
+                    total_chars += 3
                 pages.append(page_text)
+                total_chars += len(page_text)
 
             text = "\n\f\n".join(pages).strip()
             if empty_pages and empty_pages >= max(1, len(pages) // 2):
@@ -52,8 +60,15 @@ class PdfExtractor(BaseExtractor):
             title = (metadata.get("title") or "").strip() or self._first_meaningful_line(text)
             author = (metadata.get("author") or "").strip() or None
 
+            warning_count = len(warnings)
+            text = self._truncate(text, warnings)
+            if truncated and len(warnings) == warning_count:
+                warnings.append(
+                    f"Document text truncated to {MAX_TEXT_CHARS:,} characters for processing."
+                )
+
             return ExtractionResult(
-                text=self._truncate(text, warnings),
+                text=text,
                 method=self.name,
                 success=True,
                 page_count=document.page_count,

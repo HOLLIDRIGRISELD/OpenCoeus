@@ -9,6 +9,10 @@ from pathlib import Path
 from app.domain.models import ScannedFile
 from app.processing.file_signature import inspect_format
 
+_EXTRACTABLE_FORMATS = frozenset(
+    {"pdf", "docx", "pptx", "xlsx", "text", "image", "vector-image"}
+)
+
 
 def _timestamp(value: float) -> datetime:
     return datetime.fromtimestamp(value, tz=UTC)
@@ -25,15 +29,9 @@ def describe_file(path: Path, *, root: Path, supported_extensions: set[str]) -> 
     extension = path.suffix.lower()
     detected = inspect_format(path, extension)
     mime_type = mimetypes.guess_type(path.name)[0]
-    supported = extension in supported_extensions or detected in {
-        "pdf",
-        "docx",
-        "pptx",
-        "xlsx",
-        "text",
-        "image",
-        "vector-image",
-    }
+    # Trust the detected content over the extension: a claimed ``.docx`` that is
+    # actually an OLE file (or an unreadable archive) has no extractor.
+    supported = detected in _EXTRACTABLE_FORMATS
     try:
         relative = path.relative_to(root)
     except ValueError:

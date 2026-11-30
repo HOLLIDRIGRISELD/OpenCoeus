@@ -172,6 +172,10 @@ class OrganisationPlanner:
             if not name:
                 draft.skipped.append((entry.file_id, "No filename was proposed."))
                 continue
+            name_errors = [issue for issue in guard.check_filename(name) if issue.is_error]
+            if name_errors:
+                draft.skipped.append((entry.file_id, name_errors[0].message))
+                continue
 
             destination = root / folder / name
             same_path = os.path.normpath(os.path.abspath(destination)) == os.path.normpath(
@@ -193,13 +197,14 @@ class OrganisationPlanner:
             check = guard.check_destination(
                 destination, source=source, occupied=claimed, vacating=vacating
             )
-            claimed.add(key)
-            taken.add(destination.name)
 
             issues = list(check.issues)
             issues.extend(guard.check_source(source))
 
             conflicts = [issue for issue in issues if issue.is_error]
+            if not conflicts:
+                claimed.add(key)
+                taken.add(destination.name)
             notes = list(entry.notes)
             if warning:
                 notes.append(warning)

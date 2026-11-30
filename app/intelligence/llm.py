@@ -27,6 +27,8 @@ from app.core.logging_config import get_logger
 logger = get_logger(__name__)
 
 _PROMPT_DIR = Path(__file__).parent / "prompts"
+_MAX_RESPONSE_BYTES = 1_000_000
+_DOCUMENT_DELIMITER = re.compile(r"</?document_data\s*>", re.IGNORECASE)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -96,8 +98,10 @@ class LocalLLMClient:
             method="POST" if data else "GET",
         )
         with self._opener.open(request, timeout=self.timeout) as response:
-            body = response.read().decode("utf-8")
-        parsed = json.loads(body)
+            raw = response.read(_MAX_RESPONSE_BYTES + 1)
+        if len(raw) > _MAX_RESPONSE_BYTES:
+            raise ValueError("Runtime response exceeded the maximum size")
+        parsed = json.loads(raw.decode("utf-8"))
         if not isinstance(parsed, dict):
             raise ValueError("Unexpected response shape")
         return parsed
@@ -133,7 +137,9 @@ class LocalLLMClient:
             "document_analysis.txt",
             {
                 "categories": "\n".join(f"- {category}" for category in categories),
-                "document_text": f"<document_data>\n{text[:6000]}\n</document_data>",
+                "document_text": (
+                    f"<document_data>\n{self._untrusted_text(text[:6000])}\n</document_data>"
+                ),
             },
         )
 
@@ -148,7 +154,7 @@ class LocalLLMClient:
             }
             try:
                 response = self._request("/api/generate", payload)
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
                 logger.warning("Local LLM analysis failed: %s", exc)
                 return None
             raw_text = response.get("response")
@@ -190,11 +196,20 @@ class LocalLLMClient:
         return result
 
     @staticmethod
+    def _untrusted_text(text: str) -> str:
+        """Remove delimiter tokens so document text cannot escape its data block."""
+
+        return _DOCUMENT_DELIMITER.sub("", text)
+
+    @staticmethod
     def _render_prompt(name: str, values: dict[str, object]) -> str:
         template = _read_prompt(name)
-        for key, value in values.items():
-            template = template.replace("{" + key + "}", str(value))
-        return template
+        if not values:
+            return template
+        pattern = re.compile(
+            "|".join(r"\{" + re.escape(key) + r"\}" for key in values)
+        )
+        return pattern.sub(lambda match: str(values[match.group(0)[1:-1]]), template)
 
     @staticmethod
     def _parse_json(text: str) -> dict[str, object]:

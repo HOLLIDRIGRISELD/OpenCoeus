@@ -21,14 +21,22 @@ class _SensitivePathFilter(logging.Filter):
         super().__init__()
         self._home = home
 
+    def _redact(self, value: object) -> object:
+        if not self._home:
+            return value
+        if isinstance(value, Path):
+            text = str(value)
+            if self._home in text:
+                return Path(text.replace(self._home, "~"))
+            return value
+        if isinstance(value, str):
+            return value.replace(self._home, "~")
+        return value
+
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str) and self._home and self._home in record.msg:
-            record.msg = record.msg.replace(self._home, "~")
+        record.msg = self._redact(record.msg)
         if record.args:
-            record.args = tuple(
-                arg.replace(self._home, "~") if isinstance(arg, str) else arg
-                for arg in record.args
-            )
+            record.args = tuple(self._redact(arg) for arg in record.args)
         return True
 
 
@@ -49,17 +57,19 @@ def configure_logging(log_dir: Path, level: str = "INFO") -> None:
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
 
     formatter = logging.Formatter(_FORMAT)
+    redact_home = _SensitivePathFilter(str(Path.home()))
 
     file_handler = RotatingFileHandler(
         log_dir / "opencoeus.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8"
     )
     file_handler.setFormatter(formatter)
-    file_handler.addFilter(_SensitivePathFilter(str(Path.home())))
+    file_handler.addFilter(redact_home)
     root.addHandler(file_handler)
 
     console = logging.StreamHandler()
     console.setFormatter(formatter)
     console.setLevel(logging.WARNING)
+    console.addFilter(redact_home)
     root.addHandler(console)
 
     _CONFIGURED = True

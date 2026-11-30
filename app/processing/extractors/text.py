@@ -11,10 +11,13 @@ from app.core.exceptions import ExtractionError
 from app.domain.models import ExtractionResult
 from app.processing.extractors.base import MAX_TEXT_CHARS, BaseExtractor
 
-_ENCODINGS = ("utf-8-sig", "utf-8", "cp1252", "latin-1")
+_ENCODINGS = ("utf-8-sig", "utf-8", "cp1252")
 _UTF16_BOMS = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
 _READ_CHUNK_BYTES = 1 << 20
 _READ_TARGET_CHARS = MAX_TEXT_CHARS + 4096
+# UTF-8 uses at most four bytes per character. Capping reads at this multiple
+# prevents a whitespace-only prefix from streaming an arbitrarily large file.
+_MAX_READ_BYTES = _READ_TARGET_CHARS * 4
 _MARKUP_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _MARKUP_TAG = re.compile(r"<[^>]*>?")
 _MARKUP_SUFFIXES = {".html", ".htm", ".xhtml", ".xml"}
@@ -37,6 +40,7 @@ def _markup_title(text: str) -> str | None:
 def _decode_limited(path: Path) -> tuple[str, str, bool]:
     parts: list[str] = []
     total = 0
+    bytes_read = 0
     decoder = None
     used_encoding = ""
     replaced = False
@@ -44,10 +48,14 @@ def _decode_limited(path: Path) -> tuple[str, str, bool]:
 
     with path.open("rb") as handle:
         first_chunk = True
-        while not meaningful or total < _READ_TARGET_CHARS:
-            chunk = handle.read(_READ_CHUNK_BYTES)
+        while (
+            (not meaningful or total < _READ_TARGET_CHARS)
+            and bytes_read < _MAX_READ_BYTES
+        ):
+            chunk = handle.read(min(_READ_CHUNK_BYTES, _MAX_READ_BYTES - bytes_read))
             if not chunk:
                 break
+            bytes_read += len(chunk)
             if first_chunk:
                 if chunk.startswith(_UTF16_BOMS):
                     used_encoding = "utf-16"

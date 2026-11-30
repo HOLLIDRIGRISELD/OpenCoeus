@@ -8,6 +8,7 @@ extraction result reports low content quality.
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 
 from PIL import ExifTags, Image
@@ -18,6 +19,37 @@ from app.processing.extractors.base import BaseExtractor
 from app.processing.file_signature import inspect_format
 
 _EXIF_NAMES = {value: key for key, value in ExifTags.TAGS.items()}
+_DESCRIPTION_TAGS = frozenset({"ImageDescription", "XPTitle", "XPComment"})
+_MAX_OCR_PIXELS = 25_000_000
+_OCR_TIMEOUT_SECONDS = 30
+
+
+def _exif_text(value: object, tag_name: str) -> str | None:
+    """Decode an EXIF text value, including Windows XP UTF-16LE tags."""
+
+    if isinstance(value, bytes):
+        encoding = "utf-16-le" if tag_name.startswith("XP") else "utf-8"
+        try:
+            decoded = value.decode(encoding)
+        except UnicodeDecodeError:
+            decoded = value.decode("utf-8", "replace")
+        return decoded.rstrip("\x00").strip() or None
+    text = str(value).strip()
+    return text or None
+
+
+def _ocr_text(path: Path) -> str:
+    """Run OCR, passing a timeout when the installed pytesseract supports it."""
+
+    import pytesseract  # type: ignore[import-not-found]
+
+    try:
+        parameters = inspect.signature(pytesseract.image_to_string).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    if "timeout" in parameters:
+        return pytesseract.image_to_string(str(path), timeout=_OCR_TIMEOUT_SECONDS)
+    return pytesseract.image_to_string(str(path))
 
 
 class ImageExtractor(BaseExtractor):

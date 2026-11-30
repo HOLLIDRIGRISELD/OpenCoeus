@@ -62,6 +62,7 @@ class FilesPage(BasePage):
         self._summaries: dict[int, object] = {}
         self._current_id: int | None = None
         self._last_detail_id: int | None = -1
+        self._analysing = False
         self._build()
         self.refresh()
 
@@ -158,9 +159,7 @@ class FilesPage(BasePage):
             "evidence and available actions.</p>"
         )
 
-    def refresh(self) -> None:
-        self._last_detail_id = -1
-        previous_id = self._current_id
+    def _refresh_profile(self) -> None:
         active = self.ctx.profiles.active()
         if active is None:
             self.profile_label.setText("Active profile: none")
@@ -172,6 +171,11 @@ class FilesPage(BasePage):
                 f"Active profile: {active.name} — root {active.root_path}; "
                 f"include {included}; exclude {excluded}; patterns {patterns}"
             )
+
+    def refresh(self) -> None:
+        self._last_detail_id = -1
+        previous_id = self._current_id
+        self._refresh_profile()
 
         status = self.status_combo.currentText()
         filters = {
@@ -245,8 +249,9 @@ class FilesPage(BasePage):
             return
         self._last_detail_id = self._current_id
         has_selection = self._current_id is not None
-        for button in (self.open_button, self.reveal_button, self.analyse_button):
+        for button in (self.open_button, self.reveal_button):
             button.setEnabled(has_selection)
+        self.analyse_button.setEnabled(has_selection and not self._analysing)
         if not has_selection:
             self.detail.setHtml(
                 f"<p style='color:{MUTED}'>Select a file to see its details.</p>"
@@ -348,9 +353,10 @@ class FilesPage(BasePage):
             reveal_in_folder(path)
 
     def _analyse_selected(self) -> None:
-        if self._current_id is None:
+        if self._current_id is None or self._analysing:
             return
         file_id = self._current_id
+        self._analysing = True
         self.analyse_button.setEnabled(False)
         self.analyse_button.setText("Analysing…")
         use_llm = bool(self.ctx.settings.enable_llm)
@@ -363,11 +369,13 @@ class FilesPage(BasePage):
             label="Analysis",
             on_done=self._analysis_done,
             on_failed=self._analysis_failed,
+            on_cancelled=self._analysis_cancelled,
         )
 
     def _analysis_done(self, outcome: object) -> None:
+        self._analysing = False
         self.analyse_button.setText("Analyse")
-        self.analyse_button.setEnabled(True)
+        self.analyse_button.setEnabled(self._current_id is not None)
         error = getattr(outcome, "error", None)
         if error:
             self.message.emit(f"Analysis did not complete: {error}")
@@ -380,10 +388,17 @@ class FilesPage(BasePage):
         self.library_changed.emit()
 
     def _analysis_failed(self, error: str) -> None:
+        self._analysing = False
         self.analyse_button.setText("Analyse")
-        self.analyse_button.setEnabled(True)
+        self.analyse_button.setEnabled(self._current_id is not None)
         self.message.emit(f"Analysis failed: {error}")
         QMessageBox.critical(self, "Analysis failed", error)
+
+    def _analysis_cancelled(self) -> None:
+        self._analysing = False
+        self.analyse_button.setText("Analyse")
+        self.analyse_button.setEnabled(self._current_id is not None)
+        self.message.emit("Analysis cancelled.")
 
     def has_selection(self) -> bool:
         return self._current_id is not None

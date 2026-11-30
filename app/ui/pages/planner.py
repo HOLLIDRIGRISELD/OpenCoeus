@@ -50,7 +50,6 @@ class PlannerPage(BasePage):
         self._current_plan_id: int | None = None
         self._execute_task = None
         self._build()
-        self.refresh()
 
     def _build(self) -> None:
         layout = scrollable_page(self)
@@ -490,10 +489,15 @@ class PlannerPage(BasePage):
         if self._current_plan_id is None:
             return
         plan_id = self._current_plan_id
-        plan = self.ctx.organisation.plan(plan_id)
-        if plan is None:
+        try:
+            plan = self.ctx.organisation.plan(plan_id)
+            if plan is None:
+                return
+            summary = self.ctx.organisation.summary(plan_id)
+        except Exception as exc:
+            self.message.emit(f"Could not load plan {plan_id}: {exc}")
+            QMessageBox.warning(self, "Could not execute plan", str(exc))
             return
-        summary = self.ctx.organisation.summary(plan_id)
         answer = QMessageBox.warning(
             self,
             "Apply this plan?",

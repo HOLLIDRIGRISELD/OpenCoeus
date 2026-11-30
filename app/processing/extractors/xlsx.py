@@ -30,20 +30,27 @@ class XlsxExtractor(BaseExtractor):
         try:
             parts: list[str] = []
             cell_budget = MAX_CELLS
+            truncated = False
             chart_sheets = [sheet.title for sheet in workbook.chartsheets]
             for sheet in workbook.worksheets:
                 sheet_name = sheet.title
-                parts.append(f"[Sheet: {sheet_name}]")
+                header_added = False
                 for row in sheet.iter_rows(values_only=True):
                     if cell_budget <= 0:
-                        warnings.append("Workbook truncated after 20,000 cells.")
+                        truncated = True
                         break
                     values = [str(value) for value in row if value not in (None, "")]
                     if values:
+                        if not header_added:
+                            parts.append(f"[Sheet: {sheet_name}]")
+                            header_added = True
                         parts.append(" | ".join(values))
                         cell_budget -= len(values)
                 if cell_budget <= 0:
+                    truncated = True
                     break
+            if truncated:
+                warnings.append("Workbook truncated after 20,000 cells.")
             if chart_sheets:
                 warnings.append(
                     f"Skipped {len(chart_sheets)} chart sheet(s) with no readable cell values."
