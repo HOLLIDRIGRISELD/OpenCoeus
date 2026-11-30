@@ -49,6 +49,7 @@ from app.search.indexer import SearchIndexer
 from app.search.keyword import KeywordSearch
 from app.search.semantic import SemanticSearch
 from app.services.analysis_service import AnalysisService
+from app.services.monitoring_service import MonitoringService
 from app.services.organisation_service import OrganisationService
 from app.services.profile_service import ProfileService
 from app.services.recommendation_service import RecommendationService
@@ -212,6 +213,7 @@ class AppContext:
         self.recovery = RecoveryService(
             self.config, self.db, self.operations, self.recovery_manager, self.indexer
         )
+        self.monitoring = MonitoringService(self.scanning, self.analysis, self.files)
 
     def embedding_corpus(self) -> list[str]:
         """Text used to fit the deterministic fallback's IDF weights."""

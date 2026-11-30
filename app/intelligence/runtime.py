@@ -13,7 +13,6 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 from app.core.logging_config import get_logger
 
@@ -22,9 +21,14 @@ logger = get_logger(__name__)
 
 def _launch_command() -> list[str] | None:
     if os.name == "nt":
-        exe = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
-        if exe.is_file():
-            return [str(exe), "serve"]
+        # Use ``os.path`` rather than ``Path`` here.  It keeps this lookup
+        # independent of pathlib's host-specific path class and is equally
+        # valid for native Windows execution.
+        exe = os.path.join(
+            os.environ.get("LOCALAPPDATA", ""), "Programs", "Ollama", "ollama.exe"
+        )
+        if os.path.isfile(exe):
+            return [exe, "serve"]
     cli = shutil.which("ollama")
     return [cli, "serve"] if cli else None
 

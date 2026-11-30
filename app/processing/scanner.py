@@ -163,7 +163,6 @@ class FileScanner:
                 if identity in visited_dirs:
                     return
                 visited_dirs.add(identity)
-                entries = os.scandir(directory)
             except OSError as exc:
                 skipped += 1
                 if errors:
@@ -171,64 +170,79 @@ class FileScanner:
                 logger.warning("Cannot read directory %s: %s", directory, exc)
                 return
 
-            with entries:
-                for entry in entries:
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise ScanCancelled
-                    path = Path(entry.path)
-                    try:
-                        is_symlink = entry.is_symlink()
-                        if is_symlink and not self.options.follow_symlinks:
-                            skipped += 1
-                            continue
-                        if entry.is_dir(follow_symlinks=self.options.follow_symlinks):
-                            if entry.name.lower() in self._excluded_directories:
-                                skipped += 1
-                                continue
-                            if self._matches_pattern(entry.name, self._custom_patterns):
-                                skipped += 1
-                                continue
-                            if self._included_folders and entry.name.lower() not in self._included_folders:
-                                skipped += 1
-                                continue
-                            if path.resolve() in self.options.excluded_paths:
-                                skipped += 1
-                                continue
-                            if self.options.recursive:
-                                yield from walk(path)
-                            continue
-                        if not entry.is_file(follow_symlinks=self.options.follow_symlinks):
-                            continue
+            # Directory iteration order is filesystem-dependent.  A stable
+            # order makes scan IDs, downstream writes and recommendations
+            # deterministic across runs and platforms.
+            try:
+                with os.scandir(directory) as entries:
+                    ordered_entries = sorted(
+                        entries,
+                        key=lambda candidate: (candidate.name.casefold(), candidate.name),
+                    )
+            except OSError as exc:
+                skipped += 1
+                if errors:
+                    errors(directory, str(exc))
+                logger.warning("Cannot read directory %s: %s", directory, exc)
+                return
 
-                        if path in self.options.excluded_paths:
-                            skipped += 1
-                            continue
-                        if self._matches_pattern(path.name, self._custom_patterns):
-                            skipped += 1
-                            continue
-                        if not self.options.include_unsupported and self._excluded_file(path):
-                            skipped += 1
-                            continue
-
-                        scanned = describe_file(
-                            path,
-                            root=root,
-                            supported_extensions=self.options.supported_extensions,
-                        )
-                        if not scanned.supported and not self.options.include_unsupported:
-                            skipped += 1
-                            continue
-                        discovered += 1
-                        if progress:
-                            progress(ScanProgress(discovered, str(directory), skipped))
-                        yield scanned
-                        if self.options.max_files and discovered >= self.options.max_files:
-                            return
-                    except OSError as exc:
+            for entry in ordered_entries:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ScanCancelled
+                path = Path(entry.path)
+                try:
+                    is_symlink = entry.is_symlink()
+                    if is_symlink and not self.options.follow_symlinks:
                         skipped += 1
-                        if errors:
-                            errors(path, str(exc))
-                        logger.warning("Skipping inaccessible entry %s: %s", path, exc)
+                        continue
+                    if entry.is_dir(follow_symlinks=self.options.follow_symlinks):
+                        if entry.name.lower() in self._excluded_directories:
+                            skipped += 1
+                            continue
+                        if self._matches_pattern(entry.name, self._custom_patterns):
+                            skipped += 1
+                            continue
+                        if self._included_folders and entry.name.lower() not in self._included_folders:
+                            skipped += 1
+                            continue
+                        if path.resolve() in self.options.excluded_paths:
+                            skipped += 1
+                            continue
+                        if self.options.recursive:
+                            yield from walk(path)
+                        continue
+                    if not entry.is_file(follow_symlinks=self.options.follow_symlinks):
+                        continue
+
+                    if path in self.options.excluded_paths:
+                        skipped += 1
+                        continue
+                    if self._matches_pattern(path.name, self._custom_patterns):
+                        skipped += 1
+                        continue
+                    if not self.options.include_unsupported and self._excluded_file(path):
+                        skipped += 1
+                        continue
+
+                    scanned = describe_file(
+                        path,
+                        root=root,
+                        supported_extensions=self.options.supported_extensions,
+                    )
+                    if not scanned.supported and not self.options.include_unsupported:
+                        skipped += 1
+                        continue
+                    discovered += 1
+                    if progress:
+                        progress(ScanProgress(discovered, str(directory), skipped))
+                    yield scanned
+                    if self.options.max_files and discovered >= self.options.max_files:
+                        return
+                except OSError as exc:
+                    skipped += 1
+                    if errors:
+                        errors(path, str(exc))
+                    logger.warning("Skipping inaccessible entry %s: %s", path, exc)
 
         yield from walk(root)
 

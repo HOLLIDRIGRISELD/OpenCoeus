@@ -233,13 +233,21 @@ class OperationRepository:
                 raise DatabaseError(f"Operation {operation_id} was not found.")
             operation.status = OperationStatus.COMPLETED.value
             operation.destination_hash = destination_hash
-            operation.undoable = True
+            # Undo must never restore a file whose current bytes cannot be
+            # compared with the bytes that were moved.  Size-only verification
+            # remains useful for completing the move, but is not enough to
+            # make a later undo safe.
+            operation.undoable = destination_hash is not None
             operation.completed_at = utcnow()
             session.add(
                 OperationEvent(
                     operation_id=operation.id,
                     event_type="verified",
-                    detail=f"sha256={destination_hash}" if destination_hash else "size verified",
+                    detail=(
+                        f"sha256={destination_hash}"
+                        if destination_hash
+                        else "size verified; undo disabled because no content hash was recorded"
+                    ),
                 )
             )
 

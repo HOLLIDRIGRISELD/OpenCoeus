@@ -144,6 +144,14 @@ class PathGuard:
                 Issue("source_missing", f"The file no longer exists at {source}.", "error")
             )
             return issues
+        if source.is_symlink():
+            issues.append(
+                Issue(
+                    "source_symlink",
+                    f"{source} is a symbolic link and cannot be organised safely.",
+                )
+            )
+            return issues
         if not source.is_file():
             issues.append(Issue("source_not_file", f"{source} is not a regular file."))
         if not self.contains(source):

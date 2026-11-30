@@ -133,7 +133,7 @@ def test_classifier_accepts_a_precomputed_document_vector(
     assert result.category_path == "Finance/Invoices"
 
 
-def test_llm_is_used_for_confident_documents_when_available() -> None:
+def test_llm_is_not_used_for_confident_documents_when_available() -> None:
     classification = _result(confidence=0.91, margin=0.12, needs_review=False)
 
     assert (
@@ -143,7 +143,7 @@ def test_llm_is_used_for_confident_documents_when_available() -> None:
             text_length=2_000,
             available=True,
         )
-        is True
+        is False
     )
 
 
@@ -161,7 +161,7 @@ def test_llm_is_used_for_uncertain_documents_without_a_verified_title() -> None:
     )
 
 
-def test_llm_is_used_even_when_the_title_is_already_verified() -> None:
+def test_llm_is_used_for_an_uncertain_document_with_a_verified_title() -> None:
     classification = _result(confidence=0.55, margin=0.03, needs_review=True)
 
     assert (
@@ -215,7 +215,7 @@ def test_llm_availability_is_not_probed_for_tiny_documents() -> None:
     )
 
 
-def test_llm_availability_is_probed_for_any_usable_document() -> None:
+def test_llm_availability_is_not_probed_for_confident_documents() -> None:
     classification = _result(confidence=0.91, margin=0.12, needs_review=False)
     calls: list[bool] = []
 
@@ -230,9 +230,9 @@ def test_llm_availability_is_probed_for_any_usable_document() -> None:
             text_length=2_000,
             available=probe,
         )
-        is True
+        is False
     )
-    assert calls == [True]
+    assert calls == []
 
 
 def test_receipt_is_not_misclassified_as_invoice(context: AppContext) -> None:

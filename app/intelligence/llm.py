@@ -63,9 +63,9 @@ class LocalLLMClient:
     Args:
         base_url: Runtime base URL (default ``http://127.0.0.1:11434``).
         model: Model identifier available in the runtime.
-        timeout: Request timeout in seconds. The default allows for the first
-            generation after a cold start, when the runtime must load the model
-            into memory before it can answer.
+        timeout: Request timeout in seconds. The default leaves enough room for
+            a cold model load without allowing one unavailable generation to
+            stall an entire analysis batch for several minutes.
         enabled: When False every call returns ``None`` without network access.
     """
 
@@ -74,7 +74,7 @@ class LocalLLMClient:
         base_url: str = "http://127.0.0.1:11434",
         model: str = "qwen2.5:3b-instruct",
         *,
-        timeout: float = 180.0,
+        timeout: float = 60.0,
         enabled: bool = True,
     ) -> None:
         problem = validate_loopback_url(base_url)

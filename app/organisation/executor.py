@@ -237,9 +237,13 @@ class FileOperationExecutor:
 
         try:
             size = actual_source.stat().st_size
+            # A persisted scan hash is a safety contract: always validate it,
+            # even for a large file.  The size threshold only avoids creating
+            # a new hash when no expected value exists to compare against.
+            expected_hash = action.expected_hash
             original_hash = (
                 sha256_file(actual_source)
-                if self.verify_hash and size <= self.max_hash_bytes
+                if self.verify_hash and (expected_hash is not None or size <= self.max_hash_bytes)
                 else None
             )
         except (OSError, FileAccessError) as exc:
@@ -321,7 +325,7 @@ class FileOperationExecutor:
                     success=True,
                     operation_id=operation_id,
                     message=f"{action.action.value.replace('_', ' ').title()}: {destination}",
-                    undoable=True,
+                    undoable=destination_hash is not None,
                 ),
                 created,
             )

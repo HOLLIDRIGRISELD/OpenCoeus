@@ -10,6 +10,7 @@ from app.services.common import (
     emit,
 )
 from app.services.context import AppContext
+from app.services.monitoring_service import FileChange, MonitoringService, MonitorReport
 from app.services.organisation_service import OrganisationPreviews, OrganisationService
 from app.services.recommendation_service import (
     DuplicateGroup,
@@ -31,6 +32,9 @@ __all__ = [
     "CancellationToken",
     "DuplicateGroup",
     "EditResult",
+    "FileChange",
+    "MonitorReport",
+    "MonitoringService",
     "OperationCancelled",
     "OrganisationPreviews",
     "OrganisationService",

@@ -103,19 +103,26 @@ class RecoveryManager:
                 )
 
         recorded_hash = operation.get("destination_hash")
-        if recorded_hash:
-            try:
-                current_hash = sha256_file(destination)
-            except OSError as exc:
-                raise RecoveryError(f"Cannot read {destination}: {exc}") from exc
-            if current_hash != recorded_hash:
-                self._operations.invalidate_operation(
-                    operation_id, "Cannot undo: the file changed after it was organised."
-                )
-                raise RecoveryError(
-                    "Cannot undo: the file has changed since it was organised. "
-                    "The history entry was flagged."
-                )
+        if not recorded_hash:
+            self._operations.invalidate_operation(
+                operation_id, "Cannot undo safely: no destination content hash was recorded."
+            )
+            raise RecoveryError(
+                "Cannot undo safely: no destination content hash was recorded. "
+                "The history entry was flagged."
+            )
+        try:
+            current_hash = sha256_file(destination)
+        except OSError as exc:
+            raise RecoveryError(f"Cannot read {destination}: {exc}") from exc
+        if current_hash != recorded_hash:
+            self._operations.invalidate_operation(
+                operation_id, "Cannot undo: the file changed after it was organised."
+            )
+            raise RecoveryError(
+                "Cannot undo: the file has changed since it was organised. "
+                "The history entry was flagged."
+            )
 
         try:
             os.makedirs(source.parent, exist_ok=True)

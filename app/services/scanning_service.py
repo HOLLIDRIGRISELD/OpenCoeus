@@ -61,6 +61,37 @@ class ScanningService:
         self._db = db
         self._profiles = profiles
 
+    def scan_options(
+        self,
+        *,
+        recursive: bool = True,
+        include_unsupported: bool = False,
+        max_files: int = 0,
+        profile: ScanProfileView | None = None,
+    ) -> ScanOptions:
+        """Build the scanner options used by normal and incremental scans."""
+
+        selected = profile if profile is not None else (
+            self._profiles.active() if self._profiles is not None else None
+        )
+        excluded_directories = self._config.excluded_directories
+        included_folders: tuple[str, ...] = ()
+        custom_patterns: tuple[str, ...] = ()
+        if selected is not None:
+            excluded_directories = (*excluded_directories, *selected.excluded_folders)
+            included_folders = selected.included_folders
+            custom_patterns = selected.custom_patterns
+
+        return ScanOptions(
+            recursive=recursive,
+            excluded_directory_names=excluded_directories,
+            supported_extensions=set(self._config.supported_extensions),
+            include_unsupported=include_unsupported,
+            max_files=max_files,
+            custom_patterns=custom_patterns,
+            included_folders=included_folders,
+        )
+
     def scan(
         self,
         root: Path,
@@ -77,23 +108,11 @@ class ScanningService:
         started = time.perf_counter()
         report = ScanReport(root=root)
 
-        selected = profile or (self._profiles.active() if self._profiles is not None else None)
-        excluded_directories = self._config.excluded_directories
-        included_folders: tuple[str, ...] = ()
-        custom_patterns: tuple[str, ...] = ()
-        if selected is not None:
-            excluded_directories = (*excluded_directories, *selected.excluded_folders)
-            included_folders = selected.included_folders
-            custom_patterns = selected.custom_patterns
-
-        options = ScanOptions(
+        options = self.scan_options(
             recursive=recursive,
-            excluded_directory_names=excluded_directories,
-            supported_extensions=set(self._config.supported_extensions),
             include_unsupported=include_unsupported,
             max_files=max_files,
-            custom_patterns=custom_patterns,
-            included_folders=included_folders,
+            profile=profile,
         )
         scanner = FileScanner(options)
         session_id = self._sessions.start(root)

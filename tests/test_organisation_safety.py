@@ -18,8 +18,9 @@ from app.core.exceptions import (
     DatabaseError,
     InvalidRecommendationError,
     OperationConflictError,
+    RecoveryError,
 )
-from app.domain.enums import PlanStatus
+from app.domain.enums import ActionType, PlanStatus
 from app.infrastructure.repositories.batches import cleanup_stale_batches
 from app.organisation.fsops import HashMismatchError, _rename_case_only
 from app.processing.hashing import sha256_file
@@ -198,6 +199,79 @@ def test_execute_catches_same_size_content_change_without_preflight_hash(
     assert len(failed) == 1
     assert source.read_bytes() == b"!" * len(original)
     assert all(op.file_id != item.file_id for op in context.recovery.history())
+
+
+def test_execute_catches_same_size_change_for_files_above_hash_threshold(
+    context, analysed_library
+) -> None:
+    """A persisted scan hash must still protect files above the optimization threshold."""
+
+    plan_id = _approved_plan(context, analysed_library)
+    item = context.operations.plan_items(plan_id)[0]
+    source = Path(item.source_path)
+    original = source.read_bytes()
+    source.write_bytes(b"?" * len(original))
+    context.organisation._executor.max_hash_bytes = 1
+
+    report = context.organisation.execute(plan_id)
+
+    assert any(result.file_id == item.file_id for result in report.failed)
+    assert source.read_bytes() == b"?" * len(original)
+
+
+def test_undo_refuses_an_operation_without_a_content_hash(context, analysed_library) -> None:
+    """Size-only verification is insufficient evidence for a safe undo."""
+
+    item = context.organisation.build_preview().draft.actions[0]
+    source = Path(item.source_path)
+    destination = source.with_name("moved-without-hash.txt")
+    source.rename(destination)
+    operation_id = context.operations.record_operation(
+        file_id=item.file_id,
+        operation_type=ActionType.RENAME,
+        source_path=source,
+        destination_path=destination,
+        original_hash=None,
+    )
+    context.operations.complete_operation(operation_id, destination_hash=None)
+
+    with pytest.raises(RecoveryError, match="no longer undoable"):
+        context.recovery.undo(operation_id)
+
+    assert destination.is_file()
+    assert not source.exists()
+    assert context.operations.get_operation(operation_id)["undoable"] is False
+
+
+def test_path_guard_refuses_a_source_symlink(tmp_path: Path) -> None:
+    target = tmp_path / "target.txt"
+    target.write_text("private", encoding="utf-8")
+    link = tmp_path / "link.txt"
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    from app.organisation.validator import PathGuard
+
+    issues = PathGuard(tmp_path).check_source(link)
+
+    assert any(issue.code == "source_symlink" and issue.is_error for issue in issues)
+
+
+def test_execute_result_matches_a_disabled_undo(context, analysed_library) -> None:
+    """The execution result must agree with the persisted undo flag."""
+
+    plan_id = _approved_plan(context, analysed_library)
+    item = context.operations.plan_items(plan_id)[0]
+    context.organisation._executor.verify_hash = False
+
+    report = context.organisation.execute(plan_id)
+
+    result = next(result for result in report.completed if result.file_id == item.file_id)
+    assert result.operation_id is not None
+    assert result.undoable is False
+    assert context.operations.get_operation(result.operation_id)["undoable"] is False
 
 
 def test_batch_rollback_invalidates_completed_operations(

@@ -26,7 +26,7 @@ def test_remote_llm_base_url_is_rejected() -> None:
 
 
 def test_local_llm_timeout_allows_for_a_cold_model_load() -> None:
-    assert LocalLLMClient(enabled=True).timeout >= 120.0
+    assert 30.0 <= LocalLLMClient(enabled=True).timeout <= 60.0
 
 
 @pytest.mark.parametrize(
