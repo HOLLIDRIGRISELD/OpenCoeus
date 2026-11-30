@@ -31,18 +31,69 @@ _ORG_PATTERN = re.compile(
 )
 
 _DOC_TYPE_HINTS: dict[str, tuple[str, ...]] = {
-    "Assignment": ("assignment", "coursework", "submission", "deadline"),
-    "Lecture Notes": ("lecture", "seminar", "notes", "revision"),
-    "Research Paper": ("abstract", "literature review", "methodology", "references", "doi"),
+    "Assignment": ("assignment", "coursework", "submission", "marking rubric"),
+    "Lecture Notes": ("lecture notes", "seminar", "tutorial", "reading list"),
+    "Research Paper": ("abstract", "literature review", "methodology", "doi"),
     "Presentation": ("slide", "presentation", "agenda"),
-    "Invoice": ("invoice", "bill to", "vat", "subtotal", "amount due"),
-    "Receipt": ("receipt", "paid", "transaction", "cashier"),
-    "Statement": ("statement", "account number", "opening balance", "closing balance"),
-    "Contract": ("contract", "agreement", "terms and conditions", "party", "employment"),
-    "Report": ("report", "executive summary", "findings", "recommendations"),
+    "Invoice": ("invoice", "bill to", "subtotal", "amount due"),
+    "Receipt": ("receipt", "cashier", "change due", "order total"),
+    "Statement": ("statement", "account number", "opening balance", "closing balance", "iban"),
+    "Contract": ("contract", "agreement", "terms and conditions", "governing law", "termination"),
+    "Report": ("report", "executive summary", "recommendations", "action items"),
     "Manual": ("manual", "installation", "configuration", "troubleshooting"),
-    "Spreadsheet": ("worksheet", "sheet", "budget", "forecast"),
+    "Spreadsheet": ("worksheet", "spreadsheet", "budget", "forecast"),
 }
+
+#: Type hints are looked for in the opening of a document, not in code bodies or
+#: test fixtures that merely mention a domain word deep inside the text.
+_TYPE_HINT_HEAD_CHARS = 4_000
+_TYPE_HINT_TITLE_CHARS = 200
+
+#: Suffixes whose contents are program source rather than a business document.
+#: Markup/data formats used for web pages are deliberately excluded because they
+#: have their own structural classification rules.
+_SOURCE_CODE_SUFFIXES = frozenset(
+    {
+        ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".java",
+        ".kt", ".kts", ".c", ".h", ".cpp", ".hpp", ".cc", ".cxx", ".hxx",
+        ".hh", ".ipp", ".cs", ".go", ".rs", ".rb", ".php", ".swift", ".scala",
+        ".sh", ".bash", ".zsh", ".ps1", ".sql", ".css", ".scss", ".less",
+        ".vue", ".svelte", ".lua", ".pl", ".pm", ".r", ".ipynb",
+        ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env",
+        ".properties", ".gradle", ".cmake", ".mk",
+    }
+)
+
+
+_NON_DOCUMENT_NAMES = frozenset(
+    {
+        ".gitignore", ".gitattributes", ".dockerignore", ".editorconfig",
+        "cachedir.tag", "makefile", "dockerfile", "pyproject.toml",
+        "setup.cfg", "setup.py", "requirements.txt", "package.json",
+        "package-lock.json", "poetry.lock", "uv.lock",
+    }
+)
+
+
+def is_source_code(filename: str, category_path: str | None = None) -> bool:
+    """Return whether a file identifies program source or project metadata.
+
+    Source and metadata files often contain domain words as literals,
+    identifiers or test data. They must not inherit a document type from those
+    incidental matches. A classifier result for source code is trusted even when
+    the filename has no recognisable suffix.
+    """
+
+    if category_path == "Technical/Source Code" or (
+        category_path and category_path.startswith("Technical/Source Code/")
+    ):
+        return True
+    path = Path(filename)
+    name = path.name.lower()
+    if name == ".env" or name.startswith(".env."):
+        return True
+    return name in _NON_DOCUMENT_NAMES or path.suffix.lower() in _SOURCE_CODE_SUFFIXES
+
 
 _GENERIC_FILENAME_WORDS = {
     "scan", "img", "image", "photo", "document", "doc", "file", "new", "final", "copy",
@@ -99,6 +150,19 @@ _GENERIC_TITLE_WORDS = {
 TITLE_SCAN_LINES = 8
 
 
+def _contains_hint(haystack: str, hint: str) -> bool:
+    """Match a hint as a whole word or as a multi-word phrase.
+
+    Plain substring matching makes short hints such as ``vat`` fire inside
+    unrelated words (``private``, ``advocate``), which was the main source of
+    spurious ``Invoice`` document types.
+    """
+
+    if " " in hint or not hint.isalnum():
+        return hint in haystack
+    return re.search(rf"\b{re.escape(hint)}\b", haystack) is not None
+
+
 def extract_date(text: str) -> str | None:
     """Find the most plausible date, preferring ISO and day/month/year forms."""
 
@@ -142,11 +206,24 @@ def extract_organisation(text: str) -> str | None:
 
 
 def extract_document_type(text: str, category_path: str | None = None) -> str | None:
-    lowered = text.lower()
+    """Infer a document type from distinctive terms near the start of a file.
+
+    Matching is word-boundary aware and restricted to the opening of the text.
+    A single ambiguous word buried in a source file or a test fixture must not
+    turn it into an invoice; genuine invoices, receipts and statements put their
+    identifying fields in the first few lines.
+    """
+
+    head = text[:_TYPE_HINT_HEAD_CHARS].lower()
+    opening = text[:_TYPE_HINT_TITLE_CHARS].lower()
     best: tuple[int, str] | None = None
     for document_type, hints in _DOC_TYPE_HINTS.items():
-        score = sum(1 for hint in hints if hint in lowered)
-        if score and (best is None or score > best[0]):
+        score = sum(1 for hint in hints if _contains_hint(head, hint))
+        if not score:
+            continue
+        if score == 1 and not any(_contains_hint(opening, hint) for hint in hints):
+            continue
+        if best is None or score > best[0]:
             best = (score, document_type)
     if best:
         return best[1]

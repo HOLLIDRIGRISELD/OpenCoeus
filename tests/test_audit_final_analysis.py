@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from app.core.constants import STATUS_PENDING_REVIEW
-from app.domain.models import ClassificationResult
+from app.domain.models import ClassificationResult, DocumentProfile
 from app.infrastructure.models import DocumentAnalysis, File
 from app.intelligence.llm import LocalLLMResult
 from app.services.context import AppContext
@@ -161,9 +161,14 @@ class _StubLLM:
     def analyze_document(self, text: str, categories: list[str]) -> LocalLLMResult:
         return LocalLLMResult(
             title="Verified Annual Report",
+            summary="A concise report of quarterly activities.",
             organisation="Acme Systems Ltd",
             document_date="2024-05-01",
+            key_topics=["quarterly activities", "planned work"],
             confidence=0.91,
+            suggested_filename="Acme Annual Report",
+            review_required=True,
+            review_reasons=["The supplied text was truncated."],
         )
 
 
@@ -212,3 +217,171 @@ def test_llm_naming_fields_are_applied_before_suggestions(
     assert row.document_title == "Verified Annual Report"
     assert row.organisation == "Acme Systems Ltd"
     assert row.document_date == "2024-05-01"
+    assert filename == "Acme Annual Report.txt"
+    assert row.extra is not None
+    assert row.extra["rule_decision"] == "llm-filename"
+    assert row.extra["llm_filename"] == "Acme Annual Report"
+    assert row.extra["key_topics"] == ["quarterly activities", "planned work"]
+    assert row.extra["review_required"] is True
+    assert row.extra["review_reasons"] == ["The supplied text was truncated."]
+
+
+class _InvoiceFilenameLLM:
+    enabled = True
+    model = "stub-model"
+    base_url = "http://127.0.0.1:11434"
+
+    def health(self) -> tuple[bool, str]:
+        return True, "stub online"
+
+    def analyze_document(self, text: str, categories: list[str]) -> LocalLLMResult:
+        return LocalLLMResult(
+            suggested_filename="Invoice Report",
+        )
+
+
+def test_source_code_ignores_an_llm_filename(
+    context: AppContext, tmp_path: Path, monkeypatch
+) -> None:
+    assert context.settings.update({"app.enable_llm": True}) == []
+    root = tmp_path / "library"
+    target = write_text(
+        root / "module.py",
+        "def search(query):\n    return 'invoice' in query\n" * 6,
+    )
+    monkeypatch.setattr(
+        context.analysis,
+        "_classify",
+        lambda *args, **kwargs: ClassificationResult(
+            primary_category="Unclassified",
+            secondary_category=None,
+            category_path="Unclassified",
+            confidence=0.6,
+            method="test",
+            margin=0.1,
+            needs_review=True,
+        ),
+    )
+    context.analysis._llm = _InvoiceFilenameLLM()
+    context.scanning.scan(root)
+    file_id = context.files.find_by_path(target)
+    assert file_id is not None
+
+    context.analysis.analyse_file(file_id, use_llm=True)
+
+    filename = context.analyses.suggestions_for_file(file_id)["filename"].suggested_value
+    assert filename.endswith(".py")
+    assert "invoice" not in filename.lower()
+
+
+def test_llm_review_request_survives_category_agreement(
+    context: AppContext, monkeypatch
+) -> None:
+    profile = DocumentProfile(file_id=1, title="Original", title_supported=False)
+    classification = ClassificationResult(
+        primary_category="Finance",
+        secondary_category="Invoices",
+        category_path="Finance/Invoices",
+        confidence=0.91,
+        method="hybrid",
+        needs_review=False,
+    )
+    monkeypatch.setattr(context.analysis, "_llm_available_with_backoff", lambda: True)
+    monkeypatch.setattr(
+        context.analysis._llm,
+        "analyze_document",
+        lambda text, categories: LocalLLMResult(
+            primary_category="Finance/Invoices",
+            confidence=0.95,
+            review_required=True,
+            review_reasons=["The supplied text was truncated."],
+        ),
+    )
+
+    used = context.analysis._apply_llm(
+        profile,
+        classification,
+        "Quarterly figures and notes " * 6,
+        content_title_present=False,
+        categories=["Finance/Invoices"],
+    )
+
+    assert used is True
+    assert classification.needs_review is True
+    assert profile.review_required is True
+
+
+def test_verified_title_is_not_replaced_by_llm(context: AppContext, monkeypatch) -> None:
+    profile = DocumentProfile(file_id=1, title="Verified Heading", title_supported=True)
+    classification = ClassificationResult(
+        primary_category="Unclassified",
+        secondary_category=None,
+        category_path="Unclassified",
+        confidence=0.5,
+        method="hybrid",
+        needs_review=True,
+    )
+    monkeypatch.setattr(context.analysis, "_llm_available_with_backoff", lambda: True)
+    monkeypatch.setattr(
+        context.analysis._llm,
+        "analyze_document",
+        lambda text, categories: LocalLLMResult(title="Model Title"),
+    )
+
+    used = context.analysis._apply_llm(
+        profile,
+        classification,
+        "Quarterly figures and notes " * 6,
+        content_title_present=True,
+        categories=[],
+    )
+
+    assert used is True
+    assert profile.title == "Verified Heading"
+    assert profile.title_supported is True
+    assert any("Verified document title was retained" in item for item in profile.inferred_evidence)
+
+
+def test_duplicate_source_code_does_not_inherit_llm_fields(
+    context: AppContext, tmp_path: Path, monkeypatch
+) -> None:
+    assert context.settings.update({"app.enable_llm": True}) == []
+    root = tmp_path / "library"
+    text = "Narrative prose about quarterly activities and planned work. " * 4
+    source = write_text(root / "source.txt", text)
+    target = write_text(root / "module.py", text)
+
+    monkeypatch.setattr(
+        context.analysis,
+        "_classify",
+        lambda *args, **kwargs: ClassificationResult(
+            primary_category="Unclassified",
+            secondary_category=None,
+            category_path="Unclassified",
+            confidence=0.41,
+            method="test-low-confidence",
+            margin=0.01,
+            needs_review=True,
+        ),
+    )
+    context.analysis._llm = _InvoiceFilenameLLM()
+    context.scanning.scan(root)
+    source_id = context.files.find_by_path(source)
+    target_id = context.files.find_by_path(target)
+    assert source_id is not None and target_id is not None
+
+    context.analysis.analyse_file(source_id, use_llm=True, reuse_duplicates=False)
+    context.analysis.analyse_file(target_id, use_llm=False, reuse_duplicates=True)
+
+    filename = context.analyses.suggestions_for_file(target_id)["filename"].suggested_value
+    assert "invoice" not in filename.lower()
+    with context.db.session() as session:
+        row = session.scalar(
+            select(DocumentAnalysis)
+            .where(DocumentAnalysis.file_id == target_id)
+            .order_by(DocumentAnalysis.id.desc())
+        )
+    assert row is not None
+    assert row.document_type is None
+    assert row.extra is not None
+    assert "llm_filename" not in row.extra

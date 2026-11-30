@@ -14,6 +14,7 @@ from app.intelligence.content_naming import (
     suggest_content_name,
     suggest_grouped_name,
 )
+from app.intelligence.entities import extract_document_type, is_source_code
 from app.services.context import AppContext
 from tests.conftest import write_text
 
@@ -142,6 +143,35 @@ def test_original_extension_case_preserved() -> None:
     )
 
     assert name == "HLFManual.PDF"
+
+
+def test_ambiguous_short_words_do_not_create_an_invoice_type() -> None:
+    text = "A local, private view of everything the application has indexed."
+
+    assert extract_document_type(text, None) is None
+
+
+def test_source_code_does_not_get_a_business_type_from_its_text() -> None:
+    text = (
+        "from __future__ import annotations\n\n"
+        "def test_search(context):\n"
+        "    parsed = build_match_expression('Find me the invoice')\n"
+        "    assert parsed.terms == ['invoice']\n"
+    )
+
+    decision = resolve_suggestion(
+        original_name="test_search.py",
+        text=text,
+        profile=_profile(),
+        keywords=["Invoice"],
+        existing_names=[],
+        reserved_names=[],
+        relative_parent="tests",
+        source_code=True,
+    )
+
+    assert decision.applied is False
+    assert "invoice" not in decision.filename.lower()
 
 
 def test_low_confidence_keeps_original_suggestion() -> None:
@@ -304,3 +334,27 @@ def test_batch_analysis_does_not_query_suggestions_per_file(
 
     assert report.failed == 0
     assert calls == []
+
+
+def test_project_config_files_are_source_inputs() -> None:
+    assert is_source_code("config.yaml")
+    assert is_source_code("settings.toml")
+    assert is_source_code(".env")
+    assert is_source_code(".env.local")
+    assert is_source_code("notes.txt", "Technical/Source Code")
+    assert not is_source_code("report.txt")
+
+
+def test_config_file_does_not_get_a_business_type_from_its_text() -> None:
+    decision = resolve_suggestion(
+        original_name="config.yaml",
+        text="invoice: monthly\nstatus: draft\n",
+        profile=_profile(),
+        keywords=[],
+        existing_names=[],
+        reserved_names=[],
+        source_code=True,
+    )
+
+    assert decision.applied is False
+    assert "invoice" not in decision.filename.lower()

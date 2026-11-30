@@ -99,14 +99,17 @@ def suggest_content_name(
     *,
     extension: str | None = None,
     detected_extension: str | None = None,
+    source_code: bool = False,
 ) -> str:
     """Return a short content-derived filename or the cleaned original."""
 
     resolved_extension = _extension_for(original_name, extension, detected_extension)
     current = _VALIDATOR.validate(Path(original_name).name, extension=resolved_extension).filename
     entity, _ = _extract_entity(profile, text, relative_parent)
-    type_label, _ = _extract_type(profile, text, relative_parent, keywords)
-    if not entity or not type_label:
+    type_label, type_supported = _extract_type(
+        profile, text, relative_parent, keywords, allow_inferred=not source_code
+    )
+    if not entity or not type_label or not type_supported:
         return _unique(current, existing_names, reserved_names, original_name)
     candidate = _safe_filename(f"{_pascal(entity)}{_pascal(type_label)}", resolved_extension)
     return _unique(candidate, existing_names, reserved_names, original_name)
@@ -166,14 +169,17 @@ def resolve_suggestion(
     existing_folders: Iterable[str] = (),
     extension: str | None = None,
     detected_extension: str | None = None,
+    source_code: bool = False,
 ) -> ContentNamingDecision:
     """Resolve a filename and grouped folder from local content evidence."""
 
     resolved_extension = _extension_for(original_name, extension, detected_extension)
     current = _VALIDATOR.validate(Path(original_name).name, extension=resolved_extension).filename
     entity, _ = _extract_entity(profile, text, relative_parent)
-    type_label, _ = _extract_type(profile, text, relative_parent, keywords)
-    if not entity or not type_label:
+    type_label, type_supported = _extract_type(
+        profile, text, relative_parent, keywords, allow_inferred=not source_code
+    )
+    if not entity or not type_label or not type_supported:
         return ContentNamingDecision(current, None, None, None, False)
 
     folder = grouping_relative_folder(entity, type_label, existing_folders)
@@ -187,6 +193,7 @@ def resolve_suggestion(
             reserved_names,
             relative_parent,
             extension=resolved_extension,
+            source_code=source_code,
         )
         return ContentNamingDecision(filename, None, entity, type_label, True)
 
@@ -256,10 +263,14 @@ def _extract_type(
     text: str,
     relative_parent: str | None,
     keywords: Iterable[str],
+    *,
+    allow_inferred: bool = True,
 ) -> tuple[str | None, bool]:
     configured = _normalise_type(str(profile.get("document_type") or ""))
     if configured:
         return configured, True
+    if not allow_inferred:
+        return None, False
     content_type = _normalise_type(extract_document_type(text, None) or "")
     if content_type:
         return content_type, True

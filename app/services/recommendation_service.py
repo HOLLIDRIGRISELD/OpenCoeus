@@ -144,7 +144,9 @@ class RecommendationService:
         evidence.extend(analysis.get("evidence") or [])
         evidence.extend(analysis.get("extracted_evidence") or [])
         evidence.extend(analysis.get("inferred_evidence") or [])
+        evidence.extend(f"Key topic: {item}" for item in analysis.get("key_topics") or [])
         warnings.extend(analysis.get("uncertainties") or [])
+        warnings.extend(f"Review: {item}" for item in analysis.get("review_reasons") or [])
 
         return RecommendationDetail(
             file_id=file_id,

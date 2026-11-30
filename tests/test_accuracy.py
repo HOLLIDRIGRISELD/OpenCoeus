@@ -133,7 +133,7 @@ def test_classifier_accepts_a_precomputed_document_vector(
     assert result.category_path == "Finance/Invoices"
 
 
-def test_llm_is_skipped_for_confident_documents() -> None:
+def test_llm_is_used_for_confident_documents_when_available() -> None:
     classification = _result(confidence=0.91, margin=0.12, needs_review=False)
 
     assert (
@@ -143,7 +143,7 @@ def test_llm_is_skipped_for_confident_documents() -> None:
             text_length=2_000,
             available=True,
         )
-        is False
+        is True
     )
 
 
@@ -161,7 +161,7 @@ def test_llm_is_used_for_uncertain_documents_without_a_verified_title() -> None:
     )
 
 
-def test_llm_is_skipped_when_the_title_is_already_verified() -> None:
+def test_llm_is_used_even_when_the_title_is_already_verified() -> None:
     classification = _result(confidence=0.55, margin=0.03, needs_review=True)
 
     assert (
@@ -171,7 +171,7 @@ def test_llm_is_skipped_when_the_title_is_already_verified() -> None:
             text_length=2_000,
             available=True,
         )
-        is False
+        is True
     )
 
 
@@ -198,25 +198,25 @@ def test_llm_gate_uses_content_title_presence_not_filename_safety(
     assert seen["title_supported"] is True
 
 
-def test_llm_availability_is_not_probed_for_confident_documents() -> None:
+def test_llm_availability_is_not_probed_for_tiny_documents() -> None:
     classification = _result(confidence=0.91, margin=0.12, needs_review=False)
 
     def probe() -> bool:
-        raise AssertionError("availability probe must not run for confident documents")
+        raise AssertionError("availability probe must not run for a tiny document")
 
     assert (
         should_use_llm(
             classification=classification,
             title_supported=False,
-            text_length=2_000,
+            text_length=5,
             available=probe,
         )
         is False
     )
 
 
-def test_llm_availability_is_probed_only_after_uncertainty_is_established() -> None:
-    classification = _result(confidence=0.55, margin=0.03, needs_review=True)
+def test_llm_availability_is_probed_for_any_usable_document() -> None:
+    classification = _result(confidence=0.91, margin=0.12, needs_review=False)
     calls: list[bool] = []
 
     def probe() -> bool:
@@ -226,7 +226,7 @@ def test_llm_availability_is_probed_only_after_uncertainty_is_established() -> N
     assert (
         should_use_llm(
             classification=classification,
-            title_supported=False,
+            title_supported=True,
             text_length=2_000,
             available=probe,
         )

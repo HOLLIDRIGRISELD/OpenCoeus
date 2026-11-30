@@ -267,7 +267,12 @@ class AnalysisRepository:
             "needs_review": classification.needs_review,
             "extracted_evidence": profile.extracted_evidence,
             "inferred_evidence": profile.inferred_evidence,
+            "key_topics": profile.key_topics,
+            "review_required": profile.review_required,
+            "review_reasons": profile.review_reasons,
         }
+        if profile.llm_filename:
+            extra["llm_filename"] = profile.llm_filename
         if rule_decision:
             extra["rule_decision"] = rule_decision
         if accepted_name:
@@ -686,6 +691,10 @@ class AnalysisRepository:
                 "evidence": list(analysis.evidence or []),
                 "uncertainties": list(analysis.uncertainties or []),
                 "tags": list((analysis.extra or {}).get("tags", [])),
+                "key_topics": list((analysis.extra or {}).get("key_topics", [])),
+                "review_required": bool((analysis.extra or {}).get("review_required", False)),
+                "review_reasons": list((analysis.extra or {}).get("review_reasons", [])),
+                "llm_filename": (analysis.extra or {}).get("llm_filename"),
                 "extracted_evidence": list((analysis.extra or {}).get("extracted_evidence", [])),
                 "inferred_evidence": list((analysis.extra or {}).get("inferred_evidence", [])),
             }
@@ -974,6 +983,23 @@ class AnalysisRepository:
                 if tag is not None:
                     session.add(FileTag(file_id=target_id, tag_id=tag.id, source=source))
             return True
+
+    def clear_source_code_analysis_fields(self, file_id: int) -> None:
+        """Remove business-document fields copied into a source-code analysis."""
+
+        with self._db.session() as session:
+            analysis = session.scalars(
+                select(DocumentAnalysis)
+                .where(DocumentAnalysis.file_id == file_id)
+                .order_by(DocumentAnalysis.id.desc())
+                .limit(1)
+            ).first()
+            if analysis is None:
+                return
+            analysis.document_type = None
+            extra = dict(analysis.extra or {})
+            extra.pop("llm_filename", None)
+            analysis.extra = extra
 
     def mean_document_vector(self, file_id: int, model_name: str) -> np.ndarray | None:
         """Return the normalised mean of a file's stored chunk vectors."""

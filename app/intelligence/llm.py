@@ -44,11 +44,16 @@ class LocalLLMResult:
     """Validated structured output from a local language model."""
 
     title: str | None = None
+    summary: str | None = None
     primary_category: str | None = None
     organisation: str | None = None
     document_date: str | None = None
+    key_topics: list[str] = field(default_factory=list)
     confidence: float | None = None
     uncertainties: list[str] = field(default_factory=list)
+    suggested_filename: str | None = None
+    review_required: bool = False
+    review_reasons: list[str] = field(default_factory=list)
     raw: dict[str, object] = field(default_factory=dict)
 
 
@@ -58,7 +63,9 @@ class LocalLLMClient:
     Args:
         base_url: Runtime base URL (default ``http://127.0.0.1:11434``).
         model: Model identifier available in the runtime.
-        timeout: Request timeout in seconds.
+        timeout: Request timeout in seconds. The default allows for the first
+            generation after a cold start, when the runtime must load the model
+            into memory before it can answer.
         enabled: When False every call returns ``None`` without network access.
     """
 
@@ -67,7 +74,7 @@ class LocalLLMClient:
         base_url: str = "http://127.0.0.1:11434",
         model: str = "qwen2.5:3b-instruct",
         *,
-        timeout: float = 60.0,
+        timeout: float = 180.0,
         enabled: bool = True,
     ) -> None:
         problem = validate_loopback_url(base_url)
@@ -168,11 +175,16 @@ class LocalLLMClient:
 
         result = LocalLLMResult(
             title=self._string(data.get("title")),
+            summary=self._string(data.get("summary"), limit=1000),
             primary_category=category,
             organisation=self._string(data.get("organisation")),
             document_date=self._string(data.get("document_date")),
+            key_topics=self._string_list(data.get("key_topics"))[:6],
             confidence=confidence_value,
             uncertainties=self._string_list(data.get("uncertainties"))[:2],
+            suggested_filename=self._string(data.get("suggested_filename"), limit=100),
+            review_required=self._boolean(data.get("review_required")),
+            review_reasons=self._string_list(data.get("review_reasons")),
             raw=data,
         )
         return result
@@ -196,10 +208,20 @@ class LocalLLMClient:
         return data
 
     @staticmethod
-    def _string(value: object) -> str | None:
+    def _string(value: object, *, limit: int = 200) -> str | None:
         if isinstance(value, str) and value.strip():
-            return " ".join(value.split())[:200]
+            return " ".join(value.split())[:limit]
         return None
+
+    @staticmethod
+    def _boolean(value: object) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return bool(value)
+        if isinstance(value, str):
+            return value.strip().lower() in {"true", "1", "yes"}
+        return False
 
     @staticmethod
     def _string_list(value: object) -> list[str]:

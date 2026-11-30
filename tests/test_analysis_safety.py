@@ -25,6 +25,10 @@ def test_remote_llm_base_url_is_rejected() -> None:
         LocalLLMClient("https://llm.example.com:11434")
 
 
+def test_local_llm_timeout_allows_for_a_cold_model_load() -> None:
+    assert LocalLLMClient(enabled=True).timeout >= 120.0
+
+
 @pytest.mark.parametrize(
     "phrase",
     [
@@ -249,6 +253,85 @@ def test_document_text_is_wrapped_in_data_delimiters(monkeypatch) -> None:
     assert "<document_data>" in prompt
     assert "Quarterly report with usual figures." in prompt
     assert "</document_data>" in prompt
+
+
+def test_local_llm_parses_the_extended_prompt_fields(monkeypatch) -> None:
+    client = LocalLLMClient(enabled=True)
+    prompt_text = ""
+
+    def fake_request(path, payload=None):
+        nonlocal prompt_text
+        prompt_text = str((payload or {}).get("prompt") or "")
+        return {
+            "response": json.dumps(
+                {
+                    "title": "Quarterly Review",
+                    "document_type": "Report",
+                    "summary": "Revenue rose and costs were stable.",
+                    "primary_category": "Finance",
+                    "key_topics": ["revenue", "costs"],
+                    "tags": ["quarterly"],
+                    "suggested_filename": "Quarterly Review 2024.pdf",
+                    "review_required": True,
+                    "review_reasons": ["Some figures were missing."],
+                }
+            )
+        }
+
+    monkeypatch.setattr(client, "_request", fake_request)
+    result = client.analyze_document("Quarterly report with figures and numbers.", ["Finance"])
+
+    assert result is not None
+    assert result.summary == "Revenue rose and costs were stable."
+    assert result.key_topics == ["revenue", "costs"]
+    assert result.suggested_filename == "Quarterly Review 2024.pdf"
+    assert result.review_required is True
+    assert result.review_reasons == ["Some figures were missing."]
+    assert "suggested_filename" in prompt_text
+    assert "review_reasons" in prompt_text
+
+
+def test_llm_filename_is_sanitised_before_it_can_be_used(
+    context: AppContext, monkeypatch
+) -> None:
+    client = LocalLLMClient(enabled=True)
+
+    def fake_request(path, payload=None):
+        return {
+            "response": json.dumps(
+                {
+                    "title": "Plain title",
+                    "suggested_filename": "../../Invoice/Bad:Name.pdf",
+                }
+            )
+        }
+
+    monkeypatch.setattr(client, "_request", fake_request)
+    context.analysis._llm = client
+    context.analysis._llm_available = lambda: True
+    profile = DocumentProfile(file_id=1, title=None, title_supported=False)
+    classification = ClassificationResult(
+        primary_category="Unclassified",
+        secondary_category=None,
+        category_path="Unclassified",
+        confidence=0.8,
+        method="test",
+        needs_review=False,
+    )
+
+    used = context.analysis._apply_llm(
+        profile,
+        classification,
+        "Quarterly report with figures and numbers. " * 3,
+        content_title_present=False,
+        categories=["Unclassified"],
+        extension=".txt",
+    )
+
+    assert used is True
+    assert profile.llm_filename == "Bad Name"
+    assert "/" not in str(profile.llm_filename)
+    assert "invoice" not in str(profile.llm_filename).lower()
 
 
 def test_modified_file_does_not_reuse_cache_keyed_by_stale_hash(

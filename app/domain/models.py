@@ -116,10 +116,14 @@ class DocumentProfile:
     language: str = "en"
     keywords: list[str] = field(default_factory=list)
     summary: str | None = None
+    key_topics: list[str] = field(default_factory=list)
     extracted_evidence: list[str] = field(default_factory=list)
     inferred_evidence: list[str] = field(default_factory=list)
     uncertainties: list[str] = field(default_factory=list)
     title_supported: bool = False
+    llm_filename: str | None = None
+    review_required: bool = False
+    review_reasons: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)

@@ -62,6 +62,7 @@ from app.intelligence.entities import (
     extract_document_type,
     extract_organisation,
     extract_title,
+    is_source_code,
 )
 from app.intelligence.folder_recommender import FolderRecommender, existing_relative_folders
 from app.intelligence.keywords import extract_keywords
@@ -549,10 +550,14 @@ class AnalysisService:
                     content_title_present=profile.title_supported,
                     categories=category_paths,
                     settings=snapshot,
+                    extension=extension,
                 )
                 if use_llm
                 else False
             )
+            if is_source_code(filename, classification.category_path):
+                profile.document_type = None
+                profile.llm_filename = None
 
         final_classification = classification
         profile.inferred_evidence.append(
@@ -584,26 +589,37 @@ class AnalysisService:
             naming.suggested_name = manual_name
             naming.changed = manual_name.lower() != filename.lower()
         else:
-            decision = resolve_suggestion(
-                original_name=filename,
-                text=extraction.text,
-                profile=asdict(profile),
-                keywords=keywords,
+            if self._use_llm_filename(
+                profile,
+                filename=filename,
+                extension=extension,
+                naming=naming,
                 existing_names=destination_names,
-                reserved_names=reserved_names or set(),
-                relative_parent=self._relative_parent(path, root, configured),
-                existing_folders=[item.as_posix() for item in existing_folders],
-                detected_extension=str(record.get("detected_format") or ""),
-            )
-            if decision.applied:
-                rule_decision = "content-naming"
-                naming.suggested_name = decision.filename
-                naming.changed = decision.filename.lower() != filename.lower()
-                naming.explanation = f"{naming.explanation} Rule decision: content-naming."
-                if decision.relative_folder and configured:
-                    folder.relative_destination = Path(decision.relative_folder)
-                    folder.absolute_destination = root / folder.relative_destination
-                    folder.explanation = f"{folder.explanation} Rule decision: content-naming."
+                category_path=final_classification.category_path,
+            ):
+                rule_decision = "llm-filename"
+            else:
+                decision = resolve_suggestion(
+                    original_name=filename,
+                    text=extraction.text,
+                    profile=asdict(profile),
+                    keywords=keywords,
+                    existing_names=destination_names,
+                    reserved_names=reserved_names or set(),
+                    relative_parent=self._relative_parent(path, root, configured),
+                    existing_folders=[item.as_posix() for item in existing_folders],
+                    detected_extension=str(record.get("detected_format") or ""),
+                    source_code=is_source_code(filename, final_classification.category_path),
+                )
+                if decision.applied:
+                    rule_decision = "content-naming"
+                    naming.suggested_name = decision.filename
+                    naming.changed = decision.filename.lower() != filename.lower()
+                    naming.explanation = f"{naming.explanation} Rule decision: content-naming."
+                    if decision.relative_folder and configured:
+                        folder.relative_destination = Path(decision.relative_folder)
+                        folder.absolute_destination = root / folder.relative_destination
+                        folder.explanation = f"{folder.explanation} Rule decision: content-naming."
 
         needs_review = final_classification.needs_review or not extraction.success
         status = STATUS_PENDING_REVIEW if needs_review else STATUS_ANALYSED
@@ -693,6 +709,14 @@ class AnalysisService:
             profile.inferred_evidence.append(
                 f"Analysis reused from an identical file ({classification.method})."
             )
+            detail = self._analyses.analysis_detail(file_id)
+            llm_filename = detail.get("llm_filename")
+            if isinstance(llm_filename, str) and llm_filename:
+                profile.llm_filename = llm_filename
+            if is_source_code(filename, classification.category_path):
+                self._analyses.clear_source_code_analysis_fields(file_id)
+                profile.document_type = None
+                profile.llm_filename = None
             snapshot = settings if settings is not None else self._batch_settings()
             path = Path(record["path"])
             root, configured = self._root_for(path, snapshot)
@@ -718,25 +742,35 @@ class AnalysisService:
                 naming.suggested_name = manual_name
                 naming.changed = manual_name.lower() != filename.lower()
             else:
-                decision = resolve_suggestion(
-                    original_name=filename,
-                    text=extraction.text,
-                    profile=asdict(profile),
-                    keywords=keywords,
+                used_llm_filename = self._use_llm_filename(
+                    profile,
+                    filename=filename,
+                    extension=extension,
+                    naming=naming,
                     existing_names=destination_names,
-                    reserved_names=reserved_names or set(),
-                    relative_parent=self._relative_parent(path, root, configured),
-                    existing_folders=[item.as_posix() for item in existing_folders],
-                    detected_extension=str(record.get("detected_format") or ""),
+                    category_path=classification.category_path,
                 )
-                if decision.applied:
-                    naming.suggested_name = decision.filename
-                    naming.changed = decision.filename.lower() != filename.lower()
-                    naming.explanation = f"{naming.explanation} Rule decision: content-naming."
-                    if decision.relative_folder and configured:
-                        folder.relative_destination = Path(decision.relative_folder)
-                        folder.absolute_destination = root / folder.relative_destination
-                        folder.explanation = f"{folder.explanation} Rule decision: content-naming."
+                if not used_llm_filename:
+                    decision = resolve_suggestion(
+                        original_name=filename,
+                        text=extraction.text,
+                        profile=asdict(profile),
+                        keywords=keywords,
+                        existing_names=destination_names,
+                        reserved_names=reserved_names or set(),
+                        relative_parent=self._relative_parent(path, root, configured),
+                        existing_folders=[item.as_posix() for item in existing_folders],
+                        detected_extension=str(record.get("detected_format") or ""),
+                        source_code=is_source_code(filename, classification.category_path),
+                    )
+                    if decision.applied:
+                        naming.suggested_name = decision.filename
+                        naming.changed = decision.filename.lower() != filename.lower()
+                        naming.explanation = f"{naming.explanation} Rule decision: content-naming."
+                        if decision.relative_folder and configured:
+                            folder.relative_destination = Path(decision.relative_folder)
+                            folder.absolute_destination = root / folder.relative_destination
+                            folder.explanation = f"{folder.explanation} Rule decision: content-naming."
             self._analyses.save_suggestions(
                 file_id,
                 naming,
@@ -902,10 +936,16 @@ class AnalysisService:
         if not keywords:
             keywords = [part for part in str(record["name"]).replace("_", " ").split() if len(part) > 3][:5]
 
+        filename = str(record["name"])
+        document_type = (
+            None
+            if is_source_code(filename, classification.category_path)
+            else extract_document_type(text, classification.category_path)
+        )
         profile = DocumentProfile(
             file_id=file_id,
             title=title,
-            document_type=extract_document_type(text, classification.category_path),
+            document_type=document_type,
             organisation=extract_organisation(text[:6000]),
             document_date=extract_date(text[:8000]),
             language=_guess_language(text),
@@ -958,6 +998,7 @@ class AnalysisService:
         content_title_present: bool,
         categories: list[str] | None = None,
         settings: AnalysisSettings | None = None,
+        extension: str | None = None,
     ) -> bool:
         if not should_use_llm(
             classification=classification,
@@ -975,24 +1016,58 @@ class AnalysisService:
         if not any(
             (
                 result.title,
+                result.summary,
                 result.primary_category,
                 result.organisation,
                 result.document_date,
+                result.key_topics,
                 result.confidence,
+                result.suggested_filename,
+                result.review_required,
+                result.review_reasons,
             )
         ):
             profile.uncertainties.extend(result.uncertainties)
             return False
 
-        if result.title:
+        if result.title and not profile.title_supported:
             profile.title = result.title
             profile.inferred_evidence.append("Title supplied by the local language model.")
+        elif result.title and result.title != profile.title:
+            profile.inferred_evidence.append(
+                "Verified document title was retained; the local model suggested a different title."
+            )
+        if result.summary:
+            profile.summary = result.summary
+        if result.key_topics:
+            profile.key_topics = result.key_topics
+            known_keywords = {item.casefold() for item in profile.keywords}
+            for topic in result.key_topics:
+                if topic.casefold() not in known_keywords:
+                    profile.keywords.append(topic)
+                    known_keywords.add(topic.casefold())
         if result.organisation:
             profile.organisation = result.organisation
         if result.document_date:
             parsed_date = extract_date(result.document_date)
             if parsed_date:
                 profile.document_date = parsed_date
+        if result.suggested_filename:
+            validated = self._validate_llm_filename(result.suggested_filename, extension)
+            if validated:
+                profile.llm_filename = validated
+                profile.inferred_evidence.append(
+                    f"Filename suggested by the local language model: {validated}."
+                )
+        if result.uncertainties:
+            profile.uncertainties.extend(result.uncertainties)
+        if result.review_required:
+            classification.needs_review = True
+            profile.uncertainties.extend(
+                f"Review requested by the local model: {item}" for item in result.review_reasons
+            )
+            if not result.review_reasons:
+                profile.uncertainties.append("The local language model requested human review.")
 
         allowed = set(categories)
         proposed = result.primary_category
@@ -1015,7 +1090,11 @@ class AnalysisService:
                 threshold = (
                     settings.low_confidence if settings is not None else self._settings.low_confidence
                 )
-                classification.needs_review = classification.confidence < threshold
+                classification.needs_review = (
+                    classification.needs_review
+                    or result.review_required
+                    or classification.confidence < threshold
+                )
             elif classification.needs_review and (result.confidence or 0.0) >= 0.60:
                 primary, _, secondary = proposed.partition("/")
                 classification.category_path = proposed
@@ -1041,6 +1120,62 @@ class AnalysisService:
                     f"selected {classification.category_path}; the hybrid result was retained."
                 )
 
+        profile.review_required = classification.needs_review or result.review_required
+        profile.review_reasons = result.review_reasons
+        return True
+
+    def _validate_llm_filename(self, value: str, extension: str | None) -> str | None:
+        """Return a safe, extension-free stem from the model's suggestion.
+
+        This is deliberately stricter than accepting the raw JSON value: paths,
+        separators and extensions are removed before the shared filename
+        validator runs. The returned stem gets the original file's extension
+        again when the naming suggestion is built.
+        """
+
+        candidate = value.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if not candidate or candidate in {".", ".."}:
+            return None
+        if extension:
+            ext = extension if extension.startswith(".") else f".{extension}"
+            if candidate.lower().endswith(ext.lower()):
+                candidate = candidate[: -len(ext)]
+        suffix = Path(candidate).suffix
+        if suffix and 1 < len(suffix) <= 6 and suffix[1:].isalnum():
+            candidate = Path(candidate).stem
+        validated = self._naming.validator.validate(candidate)
+        if not validated.valid:
+            return None
+        stem = Path(validated.filename).stem.strip(" ._-")
+        if not stem or stem.casefold() in {"document", "untitled", "file"}:
+            return None
+        return stem
+
+    def _use_llm_filename(
+        self,
+        profile: DocumentProfile,
+        *,
+        filename: str,
+        extension: str,
+        naming: NamingSuggestion,
+        existing_names: set[str],
+        category_path: str | None = None,
+    ) -> bool:
+        """Apply a validated model filename instead of a rule-derived name."""
+
+        if not profile.llm_filename or is_source_code(filename, category_path):
+            return False
+        validation = self._naming.validator.validate(profile.llm_filename, extension=extension)
+        if not validation.valid:
+            return False
+        candidates = [name for name in existing_names if name.lower() != filename.lower()]
+        final_name, warning = self._naming.validator.deduplicate(validation.filename, candidates)
+        naming.suggested_name = final_name
+        naming.changed = final_name.lower() != filename.lower()
+        naming.explanation = f"{naming.explanation} Rule decision: llm-filename."
+        naming.evidence.append(f"Filename suggested by the local language model: {profile.llm_filename}")
+        if warning:
+            naming.warnings.append(warning)
         return True
 
     def _llm_available(self) -> bool:
