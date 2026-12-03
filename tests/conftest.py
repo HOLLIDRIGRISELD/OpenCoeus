@@ -7,9 +7,19 @@ local LLM are never contacted by the test suite.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
+
+# Force Qt's headless backend for the whole suite. The individual UI test modules
+# used ``os.environ.setdefault``, but a developer shell (or CI image) that already
+# exports a real platform such as ``wayland;xcb`` won that race, so windows were
+# created on the live compositor. Compositors ignore programmatic resize requests,
+# which made the geometry/breakpoint assertions fail depending on the machine.
+# Setting the variable here (conftest is imported before any test module or Qt
+# import) makes the tests deterministic everywhere.
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from app.core.config import AppConfig
 from app.services.context import AppContext

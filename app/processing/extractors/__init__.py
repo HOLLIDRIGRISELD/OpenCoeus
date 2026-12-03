@@ -14,6 +14,7 @@ from app.processing.extractors.pptx import PptxExtractor
 from app.processing.extractors.text import TextExtractor
 from app.processing.extractors.xlsx import XlsxExtractor
 from app.processing.file_signature import inspect_format
+from app.processing.ocr import probe_tesseract
 
 
 class ExtractorRegistry:
@@ -26,7 +27,7 @@ class ExtractorRegistry:
             PptxExtractor(),
             XlsxExtractor(),
             TextExtractor(),
-            ImageExtractor(enable_ocr=False),
+            ImageExtractor(enable_ocr=probe_tesseract().available),
         ]
         self._by_format: dict[str, BaseExtractor] = {}
         for extractor in self._extractors:

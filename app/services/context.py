@@ -49,7 +49,6 @@ from app.search.indexer import SearchIndexer
 from app.search.keyword import KeywordSearch
 from app.search.semantic import SemanticSearch
 from app.services.analysis_service import AnalysisService
-from app.services.monitoring_service import MonitoringService
 from app.services.organisation_service import OrganisationService
 from app.services.profile_service import ProfileService
 from app.services.recommendation_service import RecommendationService
@@ -71,7 +70,7 @@ class AppContext:
     """
 
     def __init__(
-        self, config: AppConfig, db: Database | None = None, *, purge: bool = True
+        self, config: AppConfig, db: Database | None = None, *, purge: bool = False
     ) -> None:
         config.ensure_directories()
         configure_logging(config.log_dir, config.log_level)
@@ -118,6 +117,7 @@ class AppContext:
             prefer_transformer=self.settings.prefer_transformer,
             cache=self.embedding_cache,
             corpus_provider=self.embedding_corpus,
+            ollama_base_url=self.settings.llm_base_url,
         )
         self.llm = LocalLLMClient(
             self.settings.llm_base_url,
@@ -140,7 +140,7 @@ class AppContext:
         config: AppConfig | None = None,
         *,
         data_dir: Path | None = None,
-        purge: bool = True,
+        purge: bool = False,
     ) -> AppContext:
         """Load configuration (unless provided) and open the database."""
 
@@ -214,7 +214,6 @@ class AppContext:
         self.recovery = RecoveryService(
             self.config, self.db, self.operations, self.recovery_manager, self.indexer
         )
-        self.monitoring = MonitoringService(self.scanning, self.analysis, self.files)
 
     def embedding_corpus(self) -> list[str]:
         """Text used to fit the deterministic fallback's IDF weights."""
@@ -266,6 +265,7 @@ class AppContext:
             prefer_transformer=self.settings.prefer_transformer,
             cache=self.embedding_cache,
             corpus_provider=self.embedding_corpus,
+            ollama_base_url=self.settings.llm_base_url,
         )
         self.llm = LocalLLMClient(
             self.settings.llm_base_url,

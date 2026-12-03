@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
@@ -178,6 +178,9 @@ class Database:
                         raise
             except Exception as exc:  # pragma: no cover - defensive
                 raise DatabaseError(f"Could not initialise database: {exc}") from exc
+        if not self._is_memory:
+            with suppress(OSError):
+                sqlite_path(self.url).chmod(0o600)
 
     @staticmethod
     def _quarantine_duplicate_paths(connection: Connection) -> None:
@@ -453,6 +456,8 @@ class Database:
                 raise
             finally:
                 source.close()
+            with suppress(OSError):
+                destination.chmod(0o600)
             return destination
 
     def restore(self, backup_file: Path) -> None:

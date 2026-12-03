@@ -1,14 +1,13 @@
-"""Image metadata extraction with optional local OCR.
+"""Image extraction with local OCR and EXIF metadata.
 
-OCR is deliberately optional: it requires the Tesseract binary and adds
-significant processing time. When it is unavailable the image is still indexed
-by filename and EXIF description so that it can be organized, but the
-extraction result reports low content quality.
+Raster images are passed through the local Tesseract engine when it is
+available and no EXIF description already supplies text, so scanned documents
+are indexed by their text, not just their filename and metadata. Vector images
+have no raster content to OCR and remain metadata-only.
 """
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
 
 from PIL import ExifTags, Image
@@ -17,11 +16,10 @@ from app.core.exceptions import ExtractionError
 from app.domain.models import ExtractionResult
 from app.processing.extractors.base import BaseExtractor
 from app.processing.file_signature import inspect_format
+from app.processing.ocr import ocr_text
 
-_EXIF_NAMES = {value: key for key, value in ExifTags.TAGS.items()}
 _DESCRIPTION_TAGS = frozenset({"ImageDescription", "XPTitle", "XPComment"})
-_MAX_OCR_PIXELS = 25_000_000
-_OCR_TIMEOUT_SECONDS = 30
+_OCR_TIMEOUT_SECONDS = 30.0
 
 
 def _exif_text(value: object, tag_name: str) -> str | None:
@@ -38,26 +36,12 @@ def _exif_text(value: object, tag_name: str) -> str | None:
     return text or None
 
 
-def _ocr_text(path: Path) -> str:
-    """Run OCR, passing a timeout when the installed pytesseract supports it."""
-
-    import pytesseract  # type: ignore[import-not-found]
-
-    try:
-        parameters = inspect.signature(pytesseract.image_to_string).parameters
-    except (TypeError, ValueError):
-        parameters = {}
-    if "timeout" in parameters:
-        return pytesseract.image_to_string(str(path), timeout=_OCR_TIMEOUT_SECONDS)
-    return pytesseract.image_to_string(str(path))
-
-
 class ImageExtractor(BaseExtractor):
     name = "image"
-    version = "1.2"
+    version = "1.3"
     formats = ("image", "vector-image")
 
-    def __init__(self, *, enable_ocr: bool = False) -> None:
+    def __init__(self, *, enable_ocr: bool = True) -> None:
         self.enable_ocr = enable_ocr
 
     def extract(self, path: Path) -> ExtractionResult:
@@ -101,16 +85,20 @@ class ImageExtractor(BaseExtractor):
 
         text = description or ""
         method = "image-metadata"
-        if self.enable_ocr:
+        meta["ocr"] = False
+        # EXIF descriptions already carry text; OCR would only add scan time.
+        if self.enable_ocr and not text:
             try:
-                import pytesseract  # type: ignore[import-not-found]
-
-                text = pytesseract.image_to_string(str(path)).strip()
-                method = "ocr"
-                if not text:
-                    warnings.append("OCR returned no readable text.")
+                recognised = ocr_text(str(path), timeout=_OCR_TIMEOUT_SECONDS)
             except Exception as exc:
                 warnings.append(f"OCR is unavailable: {exc}")
+            else:
+                meta["ocr"] = True
+                method = "ocr" if recognised else method
+                if recognised:
+                    text = "\n".join(part for part in (description, recognised) if part)
+                else:
+                    warnings.append("OCR returned no readable text.")
 
         return ExtractionResult(
             text=self._truncate(text, warnings),

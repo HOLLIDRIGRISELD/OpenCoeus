@@ -3,12 +3,29 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
 
 from app.core.config import AppConfig
 from app.core.exceptions import ConfigurationError
+from app.infrastructure.database import Database
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits only")
+def test_data_and_database_files_are_private(tmp_path: Path) -> None:
+    config = AppConfig(data_dir=tmp_path / "data")
+    config.ensure_directories()
+
+    for directory in (config.data_dir, config.backup_dir, config.log_dir):
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+
+    db = Database(config.db_url or "")
+    db.create_schema()
+    assert stat.S_IMODE(config.db_path.stat().st_mode) == 0o600
+    db.dispose()
 
 
 def test_env_data_dir_overrides_default(monkeypatch, tmp_path: Path) -> None:

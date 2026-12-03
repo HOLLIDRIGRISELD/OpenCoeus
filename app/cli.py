@@ -4,7 +4,7 @@ The CLI exposes the same services as the desktop application, which makes the
 pipeline scriptable for evaluation and reproducible demos::
 
     opencoeus scan ~/Documents --recursive
-    opencoeus analyse --no-llm
+    opencoeus analyse
     opencoeus plan --save
     opencoeus execute 3 --yes
     opencoeus search "invoice from March" --mode hybrid
@@ -29,6 +29,7 @@ from app.core.exceptions import (
     DatabaseError,
     InvalidRecommendationError,
     OpenCoeusError,
+    OperationConflictError,
 )
 from app.core.progress import ProgressEvent
 from app.demo import create_sample_library
@@ -106,7 +107,7 @@ def cmd_scan(args: argparse.Namespace, ctx: AppContext) -> int:
 def cmd_analyse(args: argparse.Namespace, ctx: AppContext) -> int:
     report = ctx.analysis.analyse_pending(
         limit=args.limit,
-        use_llm=not args.no_llm,
+        use_llm=True,
         force=args.force,
         progress=_progress,
     )
@@ -376,6 +377,12 @@ def cmd_restore(args: argparse.Namespace, ctx: AppContext) -> int:
         return 1
     try:
         ctx.recovery.restore(backup)
+    except OperationConflictError:
+        print(
+            "Close OpenCoeus first, then run restore again.",
+            file=sys.stderr,
+        )
+        return 1
     except DatabaseError as exc:
         print(f"Restore failed: {exc}", file=sys.stderr)
         return 1
@@ -536,7 +543,6 @@ def build_parser() -> argparse.ArgumentParser:
     analyse.add_argument(
         "--force", action="store_true", help="Re-analyse files already analysed or awaiting review."
     )
-    analyse.add_argument("--no-llm", action="store_true", help="Do not contact the local LLM.")
     analyse.set_defaults(handler=cmd_analyse)
 
     search = sub.add_parser("search", help="Search indexed documents.")

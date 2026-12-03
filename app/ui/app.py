@@ -13,8 +13,10 @@ import threading
 from PySide6.QtCore import Qt, QThreadPool, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from app.core.config import AppConfig
 from app.core.constants import APP_NAME, APP_VERSION
-from app.core.exceptions import OpenCoeusError
+from app.core.exceptions import OpenCoeusError, OperationConflictError
+from app.core.process_lock import APP_LOCK_NAME, ProcessLock
 from app.intelligence.runtime import LocalRuntime
 from app.services.context import AppContext
 from app.ui.main_window import MainWindow
@@ -36,7 +38,7 @@ def run(argv: list[str] | None = None) -> int:
     app.setStyleSheet(STYLESHEET)
 
     try:
-        context = AppContext.create(purge=False)
+        config = AppConfig.load()
     except OpenCoeusError as exc:
         QMessageBox.critical(None, f"{APP_NAME} could not start", exc.user_message)
         return 1
@@ -44,6 +46,24 @@ def run(argv: list[str] | None = None) -> int:
         QMessageBox.critical(None, f"{APP_NAME} could not start", str(exc))
         return 1
 
+    try:
+        # Held for the GUI's lifetime so a CLI restore cannot swap the database
+        # under an open session; backup and organisation keep their own locks.
+        with ProcessLock(config.data_dir / APP_LOCK_NAME).locked():
+            return _run_locked(app, config)
+    except OperationConflictError as exc:
+        QMessageBox.critical(None, f"{APP_NAME} is already running", exc.user_message)
+        return 1
+    except OpenCoeusError as exc:
+        QMessageBox.critical(None, f"{APP_NAME} could not start", exc.user_message)
+        return 1
+    except Exception as exc:
+        QMessageBox.critical(None, f"{APP_NAME} could not start", str(exc))
+        return 1
+
+
+def _run_locked(app: QApplication, config: AppConfig) -> int:
+    context = AppContext(config, purge=False)
     window = MainWindow(context)
     window.show()
     runtime: LocalRuntime | None = None

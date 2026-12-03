@@ -159,4 +159,5 @@ def test_duplicates_are_detected_by_content_hash(context: AppContext, tmp_path: 
     assert groups[0].count == 2
     assert groups[0].wasted_bytes > 0
     assert {item["name"] for item in groups[0].files} == {"invoice_a.txt", "invoice_b.txt"}
+    assert all(int(item["size"]) > 0 for item in groups[0].files)
     assert context.stats().duplicates == 1

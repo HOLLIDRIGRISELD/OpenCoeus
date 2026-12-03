@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QResizeEvent, QShowEvent
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.ui.base import BasePage
-from app.ui.theme import AMBER, FAINT, GREEN, RED
+from app.ui.theme import FAINT, GREEN, RED
 from app.ui.widgets import (
     Badge,
     Card,
@@ -32,6 +33,7 @@ from app.ui.widgets import (
 class DashboardPage(BasePage):
     def __init__(self, context) -> None:  # type: ignore[no-untyped-def]
         super().__init__(context)
+        self._capability_probe_active = False
         self._build()
         self.refresh()
 
@@ -86,7 +88,7 @@ class DashboardPage(BasePage):
         self.capability_badge = Badge("ready", "completed")
         capability_card = Card(
             "Local capabilities",
-            subtitle="optional components degrade gracefully",
+            subtitle="required for context-aware naming and organisation",
             trailing=self.capability_badge,
         )
         self.capability_label = QLabel("")
@@ -189,13 +191,41 @@ class DashboardPage(BasePage):
         self._refresh_capabilities()
 
     def _refresh_capabilities(self) -> None:
-        capabilities = list(self.ctx.capabilities(probe=False))
+        """Probe local capabilities off the GUI thread.
+
+        A stopped runtime or a filtered port makes the health check wait for its
+        socket timeout, and a missing OCR binary spawns subprocesses. Rendering a
+        pending state first keeps the window responsive while that runs.
+        """
+
+        if self._capability_probe_active:
+            return
+        self._capability_probe_active = True
+        self.capability_badge.set_status("pending")
+        self.capability_badge.setText("checking")
+        self.capability_label.setText("Checking local capabilities…")
+
+        def probe(_progress, _cancel):  # type: ignore[no-untyped-def]
+            return list(self.ctx.capabilities(probe=True))
+
+        def done(result: object) -> None:
+            self._capability_probe_active = False
+            self._render_capabilities(list(result))  # type: ignore[arg-type]
+
+        def failed(error: str) -> None:
+            self._capability_probe_active = False
+            self.capability_badge.set_status("failed")
+            self.capability_badge.setText("unknown")
+            self.capability_label.setText(html.escape(error))
+            self.message.emit(f"Could not probe local capabilities: {error}")
+
+        self.run_task(probe, label="Capability probe", on_done=done, on_failed=failed)
+
+    def _render_capabilities(self, capabilities: list[Any]) -> None:
         parts: list[str] = []
         for capability in capabilities:
-            colour = GREEN if capability.available else (RED if capability.required else AMBER)
-            state = "ready" if capability.available else (
-                "required" if capability.required else "optional, not configured"
-            )
+            colour = GREEN if capability.available else RED
+            state = "ready" if capability.available else "missing"
             label = html.escape(capability.label)
             detail = html.escape(capability.detail)
             parts.append(

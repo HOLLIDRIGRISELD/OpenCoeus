@@ -61,7 +61,7 @@ Per-file extraction dropped 90%; wall time improved ~8–24% on this synthetic c
 
 ## Verification
 
-- Full pytest: green (~475 tests, one `fitz` FutureWarning).
+- Full pytest: green (500+ tests, one `fitz` FutureWarning).
 - Ruff: clean. Compileall: clean.
 - Golden test remains pinned and green.
 

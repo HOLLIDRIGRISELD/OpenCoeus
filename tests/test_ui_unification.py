@@ -92,12 +92,7 @@ def test_rich_text_uses_tokens_and_escapes(qt_app, context) -> None:
                 "required": True,
             },
         )()
-        page.ctx = type(
-            "Ctx",
-            (),
-            {"capabilities": staticmethod(lambda probe=False: [capability])},
-        )()
-        page._refresh_capabilities()
+        page._render_capabilities([capability])
         text = page.capability_label.text()
 
         assert "&lt;b&gt;&amp;" in text

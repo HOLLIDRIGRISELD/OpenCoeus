@@ -307,11 +307,17 @@ class RecommendationsPage(BasePage):
             self._clear_form()
 
     def _refresh_duplicates(self) -> None:
-        try:
-            groups = self.ctx.duplicates()
-        except Exception as exc:
-            self.message.emit(f"Could not load duplicate groups: {exc}")
-            groups = []
+        self.duplicate_table.setRowCount(0)
+        self.run_task(
+            lambda _progress, _token: self.ctx.duplicates(),
+            label="Loading duplicate files",
+            on_done=self._populate_duplicates,
+            on_failed=lambda error: self.message.emit(
+                f"Could not load duplicate groups: {error}"
+            ),
+        )
+
+    def _populate_duplicates(self, groups) -> None:  # type: ignore[no-untyped-def]
         self.duplicate_table.setRowCount(0)
         for row, group in enumerate(groups):
             self.duplicate_table.insertRow(row)

@@ -17,12 +17,13 @@ rather than rewriting history.
 | 008 | Reserve-then-move for no-overwrite execution | Accepted |
 | 009 | Undo only under verifiable preconditions | Accepted |
 | 010 | UI consumes read models, never ORM entities | Accepted |
-| 011 | Optional local LLM as a bounded tie-breaker | Accepted |
+| 011 | Optional local LLM as a bounded tie-breaker | Superseded by ADR-017 |
 | 012 | PySide6 for the desktop shell | Accepted |
 | 013 | Atomic, validated settings updates | Accepted |
 | 014 | Layered package structure with a composition root | Accepted |
 | 015 | Ship a CLI with feature parity | Accepted |
 | 016 | Packaging with PyInstaller, not an installer framework | Accepted |
+| 017 | Local LLM required and authoritative for context decisions | Accepted |
 
 ---
 
@@ -34,8 +35,8 @@ that is a privacy and compliance problem, and it makes the application unusable 
 
 **Decision.** Every document-bearing operation — extraction, embedding, classification,
 indexing, search — runs in-process or against a local runtime. The only network code path is
-the optional LLM client, which defaults to `http://127.0.0.1:11434` and is disabled unless
-explicitly enabled. There is no telemetry, analytics or crash-upload code.
+the local LLM client, which defaults to `http://127.0.0.1:11434` and is required for
+full-quality results. There is no telemetry, analytics or crash-upload code.
 
 **Alternatives rejected.**
 - *Cloud inference for quality.* Rejected: violates the core premise, adds keys, cost, latency
@@ -271,6 +272,9 @@ exchange, the UI is testable without a database session and schema changes stay 
 
 ## ADR-011 — Optional local LLM as a bounded tie-breaker
 
+> **Superseded by ADR-017.** The local LLM is now required and decides the category,
+> filename and folder whenever it returns a validated answer.
+
 **Context.** Local instruct models are good at summarising and plausible titles, but
 non-deterministic and prone to invented facts. Letting one drive file operations would be
 reckless.
@@ -398,3 +402,40 @@ do not commit binaries.
 **Consequences.** One-folder builds are large (Qt) and not signed; users may see OS warnings.
 `docs/PACKAGING.md` records the flags, data directories and the Qt platform-plugin pitfalls so
 the build is reproducible.
+
+---
+
+## ADR-017 — Local LLM required and authoritative for context decisions
+
+**Context.** The hybrid classifier sees keywords and embeddings but not the meaning of a
+document's layout or field labels. Measured behaviour showed that context-aware categories,
+filenames and folders were materially better when the local model was allowed to decide, not
+merely tie-break. Treating the model as optional also meant two divergent pipelines and a
+Settings toggle that silently changed results.
+
+**Decision.** The Ollama-compatible local model is part of the required pipeline. It is enabled
+for every analysis (the Settings toggle is removed, `app.enable_llm` migrates to `true`, and
+validation rejects `false`). For each document with text it may:
+
+- propose the category, overriding a confident hybrid result when it returns an allowed path;
+- propose the filename stem and destination folder, both validated before use;
+- supply title, summary, key topics, organisation and date only when the document did not
+  already support them.
+
+Model output is still untrusted: paths are rejected, filenames go through the portable filename
+validator, contained folders are enforced, and JSON is schema-checked. A low or missing model
+confidence, a requested review, or unparseable output marks the file `pending_review`. If the
+runtime is unreachable the pipeline continues with deterministic naming, records the gap, and
+marks the result for review.
+
+**Alternatives rejected.**
+- *Keep the model optional (ADR-011).* Rejected: the UI promised behaviour the pipeline no
+  longer delivered, and optionality doubled the tests for each decision path.
+- *LLM-only classification.* Rejected: the hybrid result is still the evidence baseline and the
+  fallback when the model fails; it also keeps `needs_review` meaningful.
+- *Unbounded trust in model output.* Rejected: a local model can hallucinate paths and names;
+  validation stays mandatory.
+
+**Consequences.** The app now requires a running Ollama-compatible runtime for full-quality
+results, and analysis latency includes model calls even when extraction is cached. Capability
+probing is therefore asynchronous in the UI so an unreachable runtime cannot freeze the window.

@@ -61,12 +61,12 @@ def test_profile_filters_are_applied_to_scan(context: AppContext, tmp_path: Path
 
 
 def test_profile_settings_do_not_change_cache_prefix(context: AppContext) -> None:
-    before = context.analysis._cache_signature(use_llm=False)
+    before = context.analysis._cache_signature()
 
     profile_id = context.profiles.add("P", "/docs", ("Invoices",), ("Temp",), ("*.tmp",))
     context.profiles.set_active(profile_id)
 
-    assert context.analysis._cache_signature(use_llm=False) == before
+    assert context.analysis._cache_signature() == before
 
 
 def test_cli_profile_commands_add_list_apply_and_delete(

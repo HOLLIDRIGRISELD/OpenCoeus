@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -62,6 +63,8 @@ def configure_logging(log_dir: Path, level: str = "INFO") -> None:
     file_handler = RotatingFileHandler(
         log_dir / "opencoeus.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8"
     )
+    with suppress(OSError):
+        (log_dir / "opencoeus.log").chmod(0o600)
     file_handler.setFormatter(formatter)
     file_handler.addFilter(redact_home)
     root.addHandler(file_handler)

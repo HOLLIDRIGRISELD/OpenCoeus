@@ -1,28 +1,34 @@
 """Text embeddings with an explicit, deterministic fallback.
 
-Two backends are provided:
+Three backends are provided:
 
-* ``SentenceTransformerBackend`` — the preferred semantic model, used when
+* ``OllamaEmbeddingBackend`` — the preferred semantic model, served by the
+  local Ollama runtime that OpenCoeus already requires.
+* ``SentenceTransformerBackend`` — an in-process semantic model, used when
   ``sentence-transformers`` and a compatible model are installed.
 * ``HashingEmbeddingBackend`` — a dependency-free hashed n-gram vectoriser.
 
 The fallback is not a substitute for a trained language model, but it is a real
 feature-hashing technique: it keeps classification, clustering and semantic
-search functional on machines that cannot run a transformer, and the model name
-stored with every vector ensures the two representations are never mixed.
+search functional on machines that cannot run a semantic model, and the model
+name stored with every vector ensures the representations are never mixed.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import threading
+import urllib.request
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Protocol, runtime_checkable
 
 import numpy as np
 
+from app.core.config import validate_loopback_url
+from app.core.exceptions import ConfigurationError
 from app.core.logging_config import get_logger
 from app.processing.hashing import sha256_text
 
@@ -30,6 +36,7 @@ logger = get_logger(__name__)
 
 _WORD = re.compile(r"[a-z0-9][a-z0-9'’\-]*", re.IGNORECASE)
 _CACHE_LIMIT = 4096
+_MAX_EMBED_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
 def _corpus_fingerprint(texts: Sequence[str]) -> str:
@@ -161,6 +168,43 @@ class HashingEmbeddingBackend:
                     yield f"c:{word[index:index + 4]}"
 
 
+class OllamaEmbeddingBackend:
+    """Semantic embeddings served by the required local Ollama runtime."""
+
+    is_semantic = True
+
+    def __init__(self, base_url: str, model: str, *, timeout: float = 60.0) -> None:
+        problem = validate_loopback_url(base_url)
+        if problem:
+            raise ConfigurationError(problem)
+        self.base_url = base_url.rstrip("/")
+        self.name = model
+        self._timeout = timeout
+        # One call both proves the model is installed and reveals its dimension.
+        self.dimension = int(self.encode(["dimension probe"]).shape[1])
+
+    def encode(self, texts: Sequence[str]) -> np.ndarray:
+        payload = json.dumps({"model": self.name, "input": list(texts)}).encode("utf-8")
+        request = urllib.request.Request(
+            f"{self.base_url}/api/embed",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=self._timeout) as response:
+            raw = response.read(_MAX_EMBED_RESPONSE_BYTES + 1)
+        if len(raw) > _MAX_EMBED_RESPONSE_BYTES:
+            raise ValueError("Embedding response exceeded the maximum size")
+        data = json.loads(raw.decode("utf-8"))
+        vectors = data.get("embeddings") if isinstance(data, dict) else None
+        if not isinstance(vectors, list) or len(vectors) != len(texts):
+            raise ValueError("Local runtime returned no usable embeddings")
+        matrix = np.asarray(vectors, dtype=np.float32)
+        norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        return matrix / norms
+
+
 class SentenceTransformerBackend:
     """Wrapper around ``sentence-transformers``."""
 
@@ -240,9 +284,11 @@ class EmbeddingEngine:
         cache_limit: int = _CACHE_LIMIT,
         backend: EmbeddingBackend | None = None,
         corpus_provider: Callable[[], Sequence[str]] | None = None,
+        ollama_base_url: str | None = None,
     ) -> None:
         self.requested_model = model_name
         self._prefer_transformer = prefer_transformer
+        self._ollama_base_url = ollama_base_url
         self._corpus_provider = corpus_provider
         self._backend = backend
         self._persistent_cache = cache
@@ -258,6 +304,18 @@ class EmbeddingEngine:
             if self._backend is not None:
                 return self._backend
             if self._prefer_transformer:
+                if self._ollama_base_url:
+                    try:
+                        self._backend = OllamaEmbeddingBackend(
+                            self._ollama_base_url, self.requested_model
+                        )
+                        logger.info("Loaded Ollama embedding model %s", self.requested_model)
+                        return self._backend
+                    except Exception as exc:
+                        logger.warning(
+                            "Ollama embedding model unavailable (%s); trying Sentence-Transformers.",
+                            exc,
+                        )
                 try:
                     self._backend = SentenceTransformerBackend(self.requested_model)
                     logger.info("Loaded embedding model %s", self.requested_model)

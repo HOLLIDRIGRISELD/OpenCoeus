@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import text
@@ -66,7 +67,7 @@ def test_starting_the_app_forgets_the_previous_session(
     finally:
         first.close()
 
-    second = AppContext(config)
+    second = AppContext(config, purge=True)
     try:
         assert second.files.list_summaries(limit=10) == []
         assert second.stats().total_files == 0
@@ -106,16 +107,22 @@ def test_cli_commands_keep_the_session(config: AppConfig, tmp_path: Path) -> Non
         assert con.execute("select count(*) from files").fetchone()[0] >= 1
 
 
-def test_gui_launch_keeps_the_previous_session(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gui_launch_keeps_the_previous_session(
+    monkeypatch: pytest.MonkeyPatch, config: AppConfig
+) -> None:
     import app.ui.app as gui
 
     calls: list[dict[str, object]] = []
 
     class FakeSettings:
-        enable_llm = False
+        enable_llm = True
+        llm_base_url = "http://127.0.0.1:11434"
 
     class FakeContext:
         settings = FakeSettings()
+
+        def __init__(self, _config, *, purge: bool = False) -> None:
+            calls.append({"purge": purge})
 
         def close(self) -> None:
             return None
@@ -157,8 +164,9 @@ def test_gui_launch_keeps_the_previous_session(monkeypatch: pytest.MonkeyPatch) 
             return None
 
     monkeypatch.setattr(gui, "QApplication", FakeQApplication)
+    monkeypatch.setattr(gui, "AppConfig", SimpleNamespace(load=lambda: config))
     monkeypatch.setattr(gui, "MainWindow", FakeWindow)
-    monkeypatch.setattr(gui.AppContext, "create", lambda *_args, **kwargs: calls.append(kwargs) or FakeContext())
+    monkeypatch.setattr(gui, "AppContext", FakeContext)
 
     assert gui.run([]) == 0
     assert calls == [{"purge": False}]

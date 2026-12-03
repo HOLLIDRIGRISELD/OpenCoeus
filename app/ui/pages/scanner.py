@@ -92,10 +92,10 @@ class ScannerPage(BasePage):
             )
         )
         analyse_options = FlowLayout()
-        self.llm_check = QCheckBox("Use local language model")
-        self.llm_check.setChecked(bool(self.ctx.settings.enable_llm))
+        analyse_options.addWidget(
+            hint_label("The required local language model is used for every analysis.")
+        )
         self.force_check = QCheckBox("Re-analyse processed and review files")
-        analyse_options.addWidget(self.llm_check)
         analyse_options.addWidget(self.force_check)
         analyse_card.add_layout(analyse_options)
 
@@ -240,12 +240,11 @@ class ScannerPage(BasePage):
         self._set_analyse_busy(True)
         self.analyse_progress.setRange(0, 0)
         self._log("Starting analysis …")
-        use_llm = self.llm_check.isChecked()
         force = self.force_check.isChecked()
 
         def work(progress, cancel):  # type: ignore[no-untyped-def]
             return self.ctx.analysis.analyse_pending(
-                use_llm=use_llm,
+                use_llm=True,
                 force=force,
                 progress=progress,
                 cancel=cancel,
@@ -303,7 +302,6 @@ class ScannerPage(BasePage):
             root = self.ctx.settings.organisation_root
             if root and not self.path_edit.text().strip():
                 self.path_edit.setText(str(root))
-            self.llm_check.setChecked(bool(self.ctx.settings.enable_llm))
             has_files = self.ctx.stats().total_files > 0
         except Exception as exc:
             self.message.emit(f"Could not refresh the scanner page: {exc}")

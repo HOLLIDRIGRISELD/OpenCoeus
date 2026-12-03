@@ -46,13 +46,20 @@ def test_load_embeddings_returns_the_same_rows_as_stored_vectors(
     with context.db.engine.connect() as connection:
         rows = connection.execute(
             text(
-                "SELECT b.file_id, b.vector, c.text FROM embedding_blobs AS b "
+                "SELECT b.file_id, b.vector, b.dimension, c.text FROM embedding_blobs AS b "
                 "JOIN document_chunks AS c ON c.id = b.chunk_id "
                 "WHERE b.model_name = :model ORDER BY b.file_id, b.chunk_id"
             ),
             {"model": model},
         ).all()
-    expected = [(file_id, np.frombuffer(vector, dtype="<f8"), chunk or "") for file_id, vector, chunk in rows]
+    expected = [
+        (
+            file_id,
+            np.frombuffer(vector, dtype="<f8" if len(vector) == dimension * 8 else "<f4"),
+            chunk or "",
+        )
+        for file_id, vector, dimension, chunk in rows
+    ]
 
     assert len(loaded) == len(expected)
     for (file_id, vector, chunk), (expected_id, expected_vector, expected_chunk) in zip(

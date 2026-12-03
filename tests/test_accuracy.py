@@ -15,8 +15,8 @@ from app.intelligence.classifier import (
     semantic_range,
 )
 from app.intelligence.embeddings import EmbeddingEngine, HashingEmbeddingBackend, mean_vector
+from app.intelligence.llm import LocalLLMResult
 from app.intelligence.llm_policy import should_use_llm
-from app.services import analysis_service
 from app.services.context import AppContext
 
 INVOICE_TEXT = (
@@ -133,7 +133,7 @@ def test_classifier_accepts_a_precomputed_document_vector(
     assert result.category_path == "Finance/Invoices"
 
 
-def test_llm_is_not_used_for_confident_documents_when_available() -> None:
+def test_llm_is_used_for_confident_documents_when_available() -> None:
     classification = _result(confidence=0.91, margin=0.12, needs_review=False)
 
     assert (
@@ -143,7 +143,7 @@ def test_llm_is_not_used_for_confident_documents_when_available() -> None:
             text_length=2_000,
             available=True,
         )
-        is False
+        is True
     )
 
 
@@ -175,47 +175,36 @@ def test_llm_is_used_for_an_uncertain_document_with_a_verified_title() -> None:
     )
 
 
-def test_llm_gate_uses_content_title_presence_not_filename_safety(
+def test_llm_receives_document_context_for_confident_files(
     context: AppContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: dict[str, object] = {}
 
-    def spy(**kwargs: object) -> bool:
+    def capture(text: str, categories: list[str], **kwargs: object) -> LocalLLMResult:
         seen.update(kwargs)
-        return False
+        return LocalLLMResult(title="Context title")
 
-    monkeypatch.setattr(analysis_service, "should_use_llm", spy)
+    monkeypatch.setattr(context.analysis, "_llm_available_with_backoff", lambda: True)
+    monkeypatch.setattr(context.analysis._llm, "analyze_document", capture)
     profile = DocumentProfile(file_id=1, title="fallback", title_supported=False)
-    classification = _result(confidence=0.55, margin=0.03, needs_review=True)
+    classification = _result(confidence=0.91, margin=0.12, needs_review=False)
 
     context.analysis._apply_llm(
         profile,
         classification,
         "text",
         content_title_present=True,
+        filename="scan.pdf",
+        relative_parent="Scans",
+        existing_folders=["Scans", "Finance/Invoices"],
     )
 
-    assert seen["title_supported"] is True
+    assert seen["original_filename"] == "scan.pdf"
+    assert seen["relative_parent"] == "Scans"
+    assert seen["existing_folders"] == ["Scans", "Finance/Invoices"]
 
 
-def test_llm_availability_is_not_probed_for_tiny_documents() -> None:
-    classification = _result(confidence=0.91, margin=0.12, needs_review=False)
-
-    def probe() -> bool:
-        raise AssertionError("availability probe must not run for a tiny document")
-
-    assert (
-        should_use_llm(
-            classification=classification,
-            title_supported=False,
-            text_length=5,
-            available=probe,
-        )
-        is False
-    )
-
-
-def test_llm_availability_is_not_probed_for_confident_documents() -> None:
+def test_llm_availability_is_probed_for_every_document_with_text() -> None:
     classification = _result(confidence=0.91, margin=0.12, needs_review=False)
     calls: list[bool] = []
 
@@ -227,12 +216,12 @@ def test_llm_availability_is_not_probed_for_confident_documents() -> None:
         should_use_llm(
             classification=classification,
             title_supported=True,
-            text_length=2_000,
+            text_length=5,
             available=probe,
         )
-        is False
+        is True
     )
-    assert calls == []
+    assert calls == [True]
 
 
 def test_receipt_is_not_misclassified_as_invoice(context: AppContext) -> None:

@@ -122,6 +122,8 @@ class DocumentProfile:
     uncertainties: list[str] = field(default_factory=list)
     title_supported: bool = False
     llm_filename: str | None = None
+    llm_folder: str | None = None
+    llm_confidence: float | None = None
     review_required: bool = False
     review_reasons: list[str] = field(default_factory=list)
 

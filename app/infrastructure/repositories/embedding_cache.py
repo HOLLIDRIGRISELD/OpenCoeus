@@ -17,6 +17,13 @@ from app.infrastructure.repositories._helpers import (
 )
 
 
+def _decode_cache_vector(blob: bytes, dimension: int) -> np.ndarray:
+    """Decode a cached vector; older rows used float64, new rows use float32."""
+
+    dtype = "<f8" if len(blob) == dimension * 8 else "<f4"
+    return np.frombuffer(blob, dtype=dtype)
+
+
 class EmbeddingCacheRepository:
     """Stores vectors keyed by ``(model_name, sha256(text))``.
 
@@ -45,9 +52,10 @@ class EmbeddingCacheRepository:
                 ).all()
                 result.update(
                     {
-                        row.text_hash: np.frombuffer(row.vector, dtype="<f8")
+                        row.text_hash: _decode_cache_vector(row.vector, row.dimension)
                         for row in rows
                         if len(row.vector) == row.dimension * 8
+                        or len(row.vector) == row.dimension * 4
                     }
                 )
                 legacy = session.scalars(
@@ -73,7 +81,7 @@ class EmbeddingCacheRepository:
                 "model_name": model_name,
                 "text_hash": text_hash,
                 "dimension": int(vector.size),
-                "vector": np.asarray(vector, dtype="<f8").tobytes(),
+                "vector": np.asarray(vector, dtype="<f4").tobytes(),
             }
             for text_hash, vector in vectors.items()
         ]

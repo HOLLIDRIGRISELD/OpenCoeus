@@ -163,33 +163,31 @@ class SettingsPage(BasePage):
         return card
 
     def _build_models_card(self) -> Card:
-        card = Card("Local models", subtitle="optional components degrade gracefully")
+        card = Card("Local models", subtitle="required for context-aware organisation")
         form = QFormLayout()
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
 
         self.embedding_edit = LineEdit()
         form.addRow(self._label("Embedding model"), self.embedding_edit)
-        self.prefer_transformer = QCheckBox("Prefer a trained model")
+        self.prefer_transformer = QCheckBox("Use semantic embeddings")
         form.addRow(self.prefer_transformer)
         form.addRow(
             hint_label(
-                "Uses sentence-transformers when installed, otherwise a deterministic "
-                "hashing embedder. No model is downloaded automatically."
+                "Served by the local Ollama runtime; a deterministic hashing embedder "
+                "is used only when the model cannot be reached. Pull the model once."
             )
         )
-        self.llm_enabled = QCheckBox("Local model tie-breaker")
-        form.addRow(self.llm_enabled)
-        form.addRow(hint_label("Only consulted when classification is inconclusive."))
+        form.addRow(hint_label("The local language model is required and always enabled."))
         self.llm_model_edit = LineEdit()
         form.addRow(self._label("LLM model"), self.llm_model_edit)
         self.llm_url_edit = LineEdit()
         form.addRow(self._label("LLM endpoint"), self.llm_url_edit)
         form.addRow(
             hint_label(
-                "The language model never touches the filesystem. Its output is validated and "
-                "can only adjust an inconclusive classification or propose a title. The Ollama "
-                "tray app opens and closes with OpenCoeus; pull the model once."
+                "The language model never touches the filesystem. It proposes titles, filenames, "
+                "categories and folders; every value is validated before it reaches a plan. The "
+                "Ollama runtime opens and closes with OpenCoeus; pull the model once."
             )
         )
         card.add_layout(form)
@@ -260,7 +258,6 @@ class SettingsPage(BasePage):
         self.beta_spin.setValue(float(snapshot["search.beta"]))
         self.embedding_edit.setText(str(snapshot["embeddings.model"]))
         self.prefer_transformer.setChecked(bool(snapshot["app.prefer_transformer"]))
-        self.llm_enabled.setChecked(bool(snapshot["app.enable_llm"]))
         self.llm_model_edit.setText(str(snapshot["llm.model"]))
         self.llm_url_edit.setText(str(snapshot["llm.base_url"]))
         self.max_size_spin.setValue(int(snapshot["app.max_file_size_mb"]))
@@ -314,7 +311,6 @@ class SettingsPage(BasePage):
             "search.beta": self.beta_spin.value(),
             "embeddings.model": self.embedding_edit.text().strip(),
             "app.prefer_transformer": self.prefer_transformer.isChecked(),
-            "app.enable_llm": self.llm_enabled.isChecked(),
             "llm.model": self.llm_model_edit.text().strip(),
             "llm.base_url": self.llm_url_edit.text().strip(),
             "app.max_file_size_mb": self.max_size_spin.value(),

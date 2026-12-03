@@ -24,7 +24,7 @@ _DEFAULTS: dict[str, Any] = {
     "search.beta": 0.60,
     "llm.model": "qwen2.5:3b-instruct",
     "llm.base_url": "http://127.0.0.1:11434",
-    "embeddings.model": "sentence-transformers/all-MiniLM-L6-v2",
+    "embeddings.model": "nomic-embed-text",
     "organisation.root": "",
 }
 
@@ -39,6 +39,18 @@ class SettingsService:
     def __init__(self, repository: SettingsRepository, config: AppConfig) -> None:
         self._repository = repository
         self._config = config
+        # The local language model is a required part of context-aware naming and
+        # organisation. Migrate settings saved when it was still optional.
+        if not self.enable_llm:
+            self._repository.set("app.enable_llm", "true")
+            self._apply_to_config({"app.enable_llm": True})
+        # Embeddings now come from the required local runtime; move the old
+        # sentence-transformers default so existing installs keep working.
+        if (
+            self._repository.get("embeddings.model")
+            == "sentence-transformers/all-MiniLM-L6-v2"
+        ):
+            self._repository.set("embeddings.model", _DEFAULTS["embeddings.model"])
 
     @property
     def theme(self) -> str:
@@ -153,6 +165,8 @@ class SettingsService:
             except (TypeError, ValueError) as exc:
                 problems.append(f"{key}: {exc}")
 
+        if "app.enable_llm" in parsed and not parsed["app.enable_llm"]:
+            problems.append("The local language model is required and cannot be disabled.")
         if "llm.base_url" in parsed:
             problem = validate_loopback_url(str(parsed["llm.base_url"]))
             if problem:

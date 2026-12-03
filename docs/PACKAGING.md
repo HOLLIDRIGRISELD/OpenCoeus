@@ -220,15 +220,15 @@ The default build deliberately omits this and uses `opencoeus-hash-ngram-384-v2-
 
 ### Local LLM
 
-Never bundle the runtime. Ollama (or any compatible server) is a separate installation the
-user opts into. The client defaults to `http://127.0.0.1:11434`; packaging must not introduce
-a remote default.
+The runtime is a required external installation. Ollama (or any compatible server) is a
+separate install; the client defaults to `http://127.0.0.1:11434` and packaging must not
+introduce a remote default.
 
 ### OCR
 
 Tesseract is a native binary with language data. Either instruct users to install it and put
-it on `PATH`, or bundle it explicitly with its licence files. `pytesseract` alone is not
-enough.
+it on `PATH`, or bundle it explicitly with its licence files. OpenCoeus invokes `tesseract`
+directly; the `pytesseract` wrapper is neither required nor used.
 
 ---
 

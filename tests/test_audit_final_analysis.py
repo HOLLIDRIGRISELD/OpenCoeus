@@ -107,7 +107,7 @@ class _OfflineLLM:
         self.health_calls += 1
         return False, "offline"
 
-    def analyze_document(self, text: str, categories: list[str]) -> LocalLLMResult:
+    def analyze_document(self, text: str, categories: list[str], **kwargs: object) -> LocalLLMResult:
         self.analysis_calls += 1
         raise AssertionError("offline model must not be called")
 
@@ -158,7 +158,7 @@ class _StubLLM:
     def health(self) -> tuple[bool, str]:
         return True, "stub online"
 
-    def analyze_document(self, text: str, categories: list[str]) -> LocalLLMResult:
+    def analyze_document(self, text: str, categories: list[str], **kwargs: object) -> LocalLLMResult:
         return LocalLLMResult(
             title="Verified Annual Report",
             summary="A concise report of quarterly activities.",
@@ -234,7 +234,7 @@ class _InvoiceFilenameLLM:
     def health(self) -> tuple[bool, str]:
         return True, "stub online"
 
-    def analyze_document(self, text: str, categories: list[str]) -> LocalLLMResult:
+    def analyze_document(self, text: str, categories: list[str], **kwargs: object) -> LocalLLMResult:
         return LocalLLMResult(
             suggested_filename="Invoice Report",
         )

@@ -664,28 +664,36 @@ class FileRepository:
         ]
 
     def duplicate_groups(self) -> list[dict[str, object]]:
-        """Return groups of files sharing an identical SHA-256 hash."""
+        """Return groups of files sharing an identical SHA-256 hash.
 
+        One join fetches every duplicate row, including its size, so callers do
+        not need a second pass over the file table.
+        """
+
+        duplicated = (
+            select(File.sha256_hash)
+            .where(File.sha256_hash.is_not(None))
+            .group_by(File.sha256_hash)
+            .having(func.count(File.id) > 1)
+        )
         with self._db.session() as session:
-            hashes = session.execute(
-                select(File.sha256_hash, func.count(File.id))
-                .where(File.sha256_hash.is_not(None))
-                .group_by(File.sha256_hash)
-                .having(func.count(File.id) > 1)
-            ).all()
-            groups: list[dict[str, object]] = []
-            for sha256, count in hashes:
-                files = session.scalars(
-                    select(File).where(File.sha256_hash == sha256).order_by(File.current_path)
-                ).all()
-                groups.append(
-                    {
-                        "sha256": sha256,
-                        "count": count,
-                        "files": [
-                            {"id": record.id, "name": record.current_name, "path": record.current_path}
-                            for record in files
-                        ],
-                    }
+            rows = session.execute(
+                select(
+                    File.sha256_hash,
+                    File.id,
+                    File.current_name,
+                    File.current_path,
+                    File.file_size,
                 )
-            return groups
+                .where(File.sha256_hash.in_(duplicated))
+                .order_by(File.sha256_hash, File.current_path)
+            ).all()
+        grouped: dict[str, list[dict[str, object]]] = {}
+        for sha256, file_id, name, path, size in rows:
+            grouped.setdefault(sha256, []).append(
+                {"id": file_id, "name": name, "path": path, "size": size}
+            )
+        return [
+            {"sha256": sha256, "count": len(files), "files": files}
+            for sha256, files in grouped.items()
+        ]

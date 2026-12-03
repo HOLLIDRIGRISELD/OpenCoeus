@@ -67,7 +67,6 @@ from app.intelligence.entities import (
 from app.intelligence.folder_recommender import FolderRecommender, existing_relative_folders
 from app.intelligence.keywords import extract_keywords
 from app.intelligence.llm import LocalLLMClient
-from app.intelligence.llm_policy import should_use_llm
 from app.intelligence.naming_engine import NamingEngine
 from app.intelligence.summarisation import extractive_summary
 from app.processing.chunking import chunk_text
@@ -103,8 +102,8 @@ class AnalysisSettings:
     organisation_root: Path | None
     feedback_present: bool
 
-    def cache_signature(self, use_llm: bool, cache_available: bool) -> tuple[str, bool]:
-        enabled = cache_available and not use_llm and not self.feedback_present
+    def cache_signature(self, cache_available: bool) -> tuple[str, bool]:
+        enabled = cache_available and not self.feedback_present
         parts = (
             CHUNKER_VERSION,
             self.embedding_model,
@@ -231,7 +230,7 @@ class AnalysisService:
             {file_id: str(record.get("hash") or "") for file_id, record in records.items()},
         )
         batch_settings = self._batch_settings()
-        cache_signature = batch_settings.cache_signature(use_llm, self._analysis_cache is not None)
+        cache_signature = batch_settings.cache_signature(self._analysis_cache is not None)
         category_map = self._analyses.category_map()
         category_paths = sorted(category_map.values())
         queue: deque[tuple[int, Future[PreparedExtraction] | None, int]] = deque()
@@ -394,7 +393,7 @@ class AnalysisService:
             reuse_duplicates=reuse_duplicates,
             prepared=prepared,
             cache_signature=cache_signature
-            or snapshot.cache_signature(use_llm, self._analysis_cache is not None),
+            or snapshot.cache_signature(self._analysis_cache is not None),
             category_map=category_map,
             category_paths=category_paths,
             reserved_names=reserved_names,
@@ -471,7 +470,7 @@ class AnalysisService:
             content_hash = None
 
         cache_prefix, cache_enabled = cache_signature or snapshot.cache_signature(
-            use_llm, self._analysis_cache is not None
+            self._analysis_cache is not None
         )
         cache_key: str | None = None
         cached = None
@@ -509,6 +508,9 @@ class AnalysisService:
                 if reused is not None:
                     return reused
 
+        root, configured = self._root_for(path, snapshot)
+        existing_folders = self._folder_set(root, folder_cache) if configured else set()
+
         if cached is not None:
             payload, chunk_vectors = cached
             extraction = ExtractionResult(**payload["extraction"])
@@ -519,9 +521,9 @@ class AnalysisService:
                 self._files.update_status(file_id, STATUS_EXTRACTING)
                 self._analyses.save_extraction(file_id, extraction, chunks)
             classification = ClassificationResult(**payload["classification"])
+            cache_payload_classification = payload["classification"]
             keywords = extract_keywords(extraction.text, limit=8)
             profile = self._build_profile(file_id, record, extraction, classification, keywords)
-            llm_used = False
         else:
             if prepared is not None:
                 _, extraction, chunks = prepared
@@ -541,23 +543,32 @@ class AnalysisService:
             classification = self._classify(
                 extraction.text, record, document_vector=document_vector, keywords=keywords
             )
+            cache_payload_classification = asdict(classification)
             profile = self._build_profile(file_id, record, extraction, classification, keywords)
-            llm_used = (
-                self._apply_llm(
-                    profile,
-                    classification,
-                    extraction.text,
-                    content_title_present=profile.title_supported,
-                    categories=category_paths,
-                    settings=snapshot,
-                    extension=extension,
-                )
-                if use_llm
-                else False
+
+        # The cache stores deterministic extraction and the hybrid classification,
+        # not model output, so the local model still runs on a cache hit.
+        llm_used = (
+            self._apply_llm(
+                profile,
+                classification,
+                extraction.text,
+                content_title_present=profile.title_supported,
+                categories=category_paths,
+                settings=snapshot,
+                extension=extension,
+                filename=filename,
+                relative_parent=self._relative_parent(path, root, configured),
+                existing_folders=[item.as_posix() for item in existing_folders],
             )
-            if is_source_code(filename, classification.category_path):
-                profile.document_type = None
-                profile.llm_filename = None
+            if use_llm
+            else False
+        )
+        if is_source_code(filename, classification.category_path):
+            profile.document_type = None
+            profile.llm_filename = None
+            profile.llm_folder = None
+            profile.llm_confidence = None
 
         final_classification = classification
         profile.inferred_evidence.append(
@@ -565,12 +576,12 @@ class AnalysisService:
             f"with {final_classification.confidence:.0%} confidence."
         )
 
-        root, configured = self._root_for(path, snapshot)
-        existing_folders = self._folder_set(root, folder_cache) if configured else set()
         folder = self._folders.recommend(
             root=root,
             classification=final_classification,
             existing_folders=existing_folders,
+            suggested_folder=profile.llm_folder,
+            context_confidence=profile.llm_confidence,
         )
         destination_names = self._existing_names(folder.absolute_destination, name_cache)
         naming = self._naming.suggest(
@@ -625,13 +636,13 @@ class AnalysisService:
         status = STATUS_PENDING_REVIEW if needs_review else STATUS_ANALYSED
         try:
             with self._db.batch():
-                if cache_key is not None:
+                if cache_key is not None and cached is None:
                     self._analysis_cache.set(
                         cache_key,
                         {
                             "extraction": asdict(extraction),
                             "chunks": [asdict(chunk) for chunk in chunks],
-                            "classification": asdict(classification),
+                            "classification": cache_payload_classification,
                         },
                         chunk_vectors,
                     )
@@ -713,10 +724,18 @@ class AnalysisService:
             llm_filename = detail.get("llm_filename")
             if isinstance(llm_filename, str) and llm_filename:
                 profile.llm_filename = llm_filename
+            llm_folder = detail.get("llm_folder")
+            if isinstance(llm_folder, str) and llm_folder:
+                profile.llm_folder = llm_folder
+            llm_confidence = detail.get("llm_confidence")
+            if isinstance(llm_confidence, (int, float)):
+                profile.llm_confidence = float(llm_confidence)
             if is_source_code(filename, classification.category_path):
                 self._analyses.clear_source_code_analysis_fields(file_id)
                 profile.document_type = None
                 profile.llm_filename = None
+                profile.llm_folder = None
+                profile.llm_confidence = None
             snapshot = settings if settings is not None else self._batch_settings()
             path = Path(record["path"])
             root, configured = self._root_for(path, snapshot)
@@ -725,6 +744,8 @@ class AnalysisService:
                 root=root,
                 classification=classification,
                 existing_folders=existing_folders,
+                suggested_folder=profile.llm_folder,
+                context_confidence=profile.llm_confidence,
             )
             destination_names = self._existing_names(folder.absolute_destination, name_cache)
             naming = self._naming.suggest(
@@ -865,8 +886,8 @@ class AnalysisService:
             feedback_present=bool(self._feedback_provider and self._feedback_provider()),
         )
 
-    def _cache_signature(self, use_llm: bool) -> tuple[str, bool]:
-        return self._batch_settings().cache_signature(use_llm, self._analysis_cache is not None)
+    def _cache_signature(self) -> tuple[str, bool]:
+        return self._batch_settings().cache_signature(self._analysis_cache is not None)
 
     def _cache_key(self, content_hash: str, extractor_version: str, prefix: str) -> str:
         return sha256_text(f"{content_hash}|{extractor_version}|{prefix}")
@@ -999,19 +1020,35 @@ class AnalysisService:
         categories: list[str] | None = None,
         settings: AnalysisSettings | None = None,
         extension: str | None = None,
+        filename: str | None = None,
+        relative_parent: str | None = None,
+        existing_folders: list[str] | None = None,
     ) -> bool:
-        if not should_use_llm(
-            classification=classification,
-            title_supported=content_title_present,
-            text_length=len(text.strip()),
-            available=self._llm_available_with_backoff,
-        ):
+        if not text.strip() and not filename:
+            return False
+        if not self._llm_available_with_backoff():
+            profile.uncertainties.append(
+                "The required local language model was unavailable; deterministic naming was used."
+            )
+            classification.needs_review = True
             return False
         categories = categories if categories is not None else self._analyses.category_paths()
-        result = self._llm.analyze_document(text, categories)
+        context_kwargs: dict[str, object] = {}
+        if filename is not None:
+            context_kwargs["original_filename"] = filename
+        if relative_parent is not None:
+            context_kwargs["relative_parent"] = relative_parent
+        if existing_folders is not None:
+            context_kwargs["existing_folders"] = existing_folders
+        result = self._llm.analyze_document(text, categories, **context_kwargs)
         if result is None:
             self._llm_failed_at = time.monotonic()
             self._llm_state = None
+            profile.uncertainties.append(
+                "The required local language model did not return a valid result; "
+                "deterministic naming was used."
+            )
+            classification.needs_review = True
             return False
         if not any(
             (
@@ -1023,6 +1060,7 @@ class AnalysisService:
                 result.key_topics,
                 result.confidence,
                 result.suggested_filename,
+                result.suggested_folder,
                 result.review_required,
                 result.review_reasons,
             )
@@ -1059,6 +1097,12 @@ class AnalysisService:
                 profile.inferred_evidence.append(
                     f"Filename suggested by the local language model: {validated}."
                 )
+        if result.suggested_folder:
+            profile.llm_folder = result.suggested_folder
+            profile.llm_confidence = result.confidence
+            profile.inferred_evidence.append(
+                f"Folder proposed by the local language model: {result.suggested_folder}."
+            )
         if result.uncertainties:
             profile.uncertainties.extend(result.uncertainties)
         if result.review_required:
@@ -1074,6 +1118,9 @@ class AnalysisService:
         if proposed and proposed not in allowed:
             proposed = next((path for path in allowed if path.startswith(f"{proposed}/")), None)
 
+        threshold = (
+            settings.low_confidence if settings is not None else self._settings.low_confidence
+        )
         if proposed:
             agrees = (
                 proposed == classification.category_path
@@ -1082,43 +1129,47 @@ class AnalysisService:
             )
             if agrees:
                 classification.evidence.append(
-                    "The local language model independently agreed with this category."
+                    "The local language model agreed with the hybrid category from document context."
+                )
+                agreed_confidence = (
+                    result.confidence
+                    if result.confidence is not None
+                    else classification.confidence
                 )
                 classification.confidence = min(
-                    0.98, round(classification.confidence + 0.02, 3)
+                    0.98, round(max(classification.confidence, agreed_confidence) + 0.02, 3)
                 )
-                threshold = (
-                    settings.low_confidence if settings is not None else self._settings.low_confidence
-                )
-                classification.needs_review = (
-                    classification.needs_review
-                    or result.review_required
-                    or classification.confidence < threshold
-                )
-            elif classification.needs_review and (result.confidence or 0.0) >= 0.60:
+            else:
                 primary, _, secondary = proposed.partition("/")
+                original = classification.category_path
                 classification.category_path = proposed
                 classification.primary_category = primary
                 classification.secondary_category = secondary or None
-                classification.confidence = min(
-                    0.55, round(0.55 * float(result.confidence or 0.6), 3)
+                selected_confidence = (
+                    result.confidence
+                    if result.confidence is not None
+                    else classification.confidence
                 )
-                classification.method = f"{classification.method}+llm-tiebreak"
-                classification.needs_review = True
+                classification.confidence = round(
+                    max(0.5, min(0.98, selected_confidence)), 3
+                )
+                classification.method = f"{classification.method}+llm-context"
                 classification.evidence = [
                     *classification.evidence,
-                    f"The local language model proposed {proposed}; it was used only as a "
-                    "weak tie-breaker because the hybrid evidence was inconclusive.",
+                    f"The local language model selected {proposed} from the document context "
+                    f"in preference to hybrid category {original}.",
                 ]
-                profile.uncertainties.append(
-                    "The category is a weak tie-break from a local language model and must be "
-                    "confirmed by a person."
+                profile.inferred_evidence.append(
+                    f"Category {proposed} was chosen by the local language model from document context."
                 )
-            else:
-                profile.uncertainties.append(
-                    f"The local language model proposed {proposed}, but the hybrid evidence "
-                    f"selected {classification.category_path}; the hybrid result was retained."
-                )
+            classification.needs_review = (
+                classification.needs_review
+                or result.review_required
+                or classification.confidence < threshold
+                or (result.confidence is not None and result.confidence < 0.70)
+            )
+        else:
+            classification.needs_review = classification.needs_review or result.review_required
 
         profile.review_required = classification.needs_review or result.review_required
         profile.review_reasons = result.review_reasons

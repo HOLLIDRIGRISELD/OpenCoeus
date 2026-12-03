@@ -18,7 +18,7 @@ def test_settings_snapshot_contains_documented_defaults(context: AppContext) -> 
     assert snapshot["search.alpha"] == 0.4
     assert snapshot["search.beta"] == 0.6
     assert snapshot["organisation.root"] == ""
-    assert snapshot["app.enable_llm"] is False
+    assert snapshot["app.enable_llm"] is True
     assert snapshot["app.prefer_transformer"] is False
 
 
@@ -83,7 +83,7 @@ def test_tiny_search_weight_survives_persistence(context: AppContext) -> None:
 def test_settings_reject_unparseable_booleans_and_weights(context: AppContext) -> None:
     assert context.settings.update({"app.enable_llm": "perhaps"})
     assert context.settings.update({"search.alpha": 0.0, "search.beta": 0.0})
-    assert context.settings.snapshot()["app.enable_llm"] is False
+    assert context.settings.snapshot()["app.enable_llm"] is True
 
 
 def test_apply_settings_rebuilds_model_dependent_services(context: AppContext) -> None:

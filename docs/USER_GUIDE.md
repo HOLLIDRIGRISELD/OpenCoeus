@@ -17,8 +17,8 @@ see [README](../README.md#cli-pipeline) for its commands.
 - Python 3.11 or newer (tested with 3.14)
 - A desktop session (the GUI needs a display; the CLI does not)
 - Optional: `sentence-transformers` for trained embeddings
-- Optional: a local Ollama-compatible runtime for the weak LLM tie-breaker
-- Optional: Tesseract for OCR of scanned images
+- Required for full-quality results: a local Ollama-compatible runtime and model
+- Optional: Tesseract for OCR of scanned images (without it, images are indexed by metadata only)
 
 ### Install
 
@@ -35,7 +35,6 @@ Optional extras:
 
 ```bash
 pip install -e ".[ai]"             # sentence-transformers + torch
-pip install -e ".[ocr]"            # pytesseract (install the Tesseract binary separately)
 ```
 
 ### Start
@@ -303,7 +302,7 @@ saved and an error explains why. Valid changes apply immediately — no restart.
 | Naming | **Filename template** and its available tokens (for example `{title}`, `{date}`, `{organisation}`, `{category}`). |
 | Thresholds | **High-confidence threshold** and **Review threshold** (must be ordered). |
 | Search | **Keyword weight (alpha)** and **Semantic weight (beta)**, non-negative. |
-| Models | **Embedding model**, **Prefer transformer embeddings**, **Enable local LLM**, LLM model and endpoint. |
+| Models | **Embedding model**, **Prefer transformer embeddings**, LLM model and endpoint. |
 | Processing | **Maximum analysis size**, **Scan progress batch**. |
 | Storage | **Data directory** (read-only display). |
 
@@ -348,8 +347,9 @@ space, then re-analyse.
 
 **Analysis is slow or a file is skipped.**
 Large files above **Maximum analysis size** are skipped by design; raise the limit
-deliberately. Scanned PDFs and images need OCR, which is optional. First analysis is slower
-because models load lazily.
+deliberately. Scanned PDFs and images need OCR, which requires the Tesseract binary; without it
+they are indexed by metadata only. First analysis is slower because models load lazily and the
+local LLM is called for every document with text.
 
 **Classification is poor.**
 English-centric categories, short documents and scans without OCR all reduce quality. Review

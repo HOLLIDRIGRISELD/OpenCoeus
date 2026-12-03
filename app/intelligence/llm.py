@@ -1,9 +1,9 @@
-"""Optional local language-model integration.
+"""Local language-model integration.
 
-OpenCoeus uses a local, instruction-following model for tasks where ordinary
-language helps: extracting a document title, summarising context and proposing a
-readable name. It is *never* allowed to touch the filesystem, and its output is
-treated as a suggestion that must pass the same validation as any other.
+OpenCoeus uses a local, instruction-following model as the context engine for
+document titles, readable names, categories and folder placement. It is
+*never* allowed to touch the filesystem, and its output is treated as a
+suggestion that must pass the same validation as any other.
 
 The client speaks the Ollama HTTP API (``/api/tags`` and ``/api/generate``),
 which is the most common way to run quantised local models. Any runtime that
@@ -54,6 +54,7 @@ class LocalLLMResult:
     confidence: float | None = None
     uncertainties: list[str] = field(default_factory=list)
     suggested_filename: str | None = None
+    suggested_folder: str | None = None
     review_required: bool = False
     review_reasons: list[str] = field(default_factory=list)
     raw: dict[str, object] = field(default_factory=dict)
@@ -68,7 +69,8 @@ class LocalLLMClient:
         timeout: Request timeout in seconds. The default leaves enough room for
             a cold model load without allowing one unavailable generation to
             stall an entire analysis batch for several minutes.
-        enabled: When False every call returns ``None`` without network access.
+        enabled: Kept for programmatic tests; the application always enables the
+            required local model through settings.
     """
 
     def __init__(
@@ -123,8 +125,16 @@ class LocalLLMClient:
             return True, f"Model '{self.model}' is installed."
         return False, f"Runtime reachable, but model '{self.model}' is not installed."
 
-    def analyze_document(self, text: str, categories: list[str]) -> LocalLLMResult | None:
-        """Ask the model for a structured document description.
+    def analyze_document(
+        self,
+        text: str,
+        categories: list[str],
+        *,
+        original_filename: str | None = None,
+        relative_parent: str | None = None,
+        existing_folders: list[str] | None = None,
+    ) -> LocalLLMResult | None:
+        """Ask the model for a structured, context-aware description.
 
         Returns ``None`` when the runtime is unavailable or the response cannot
         be validated. Malformed output is never partially trusted.
@@ -133,6 +143,9 @@ class LocalLLMClient:
         if not self.enabled:
             return None
 
+        folders = "\n".join(
+            f"- {folder}" for folder in (existing_folders or [])[:80]
+        ) or "- (no existing folders under the organisation root)"
         prompt = self._render_prompt(
             "document_analysis.txt",
             {
@@ -140,6 +153,13 @@ class LocalLLMClient:
                 "document_text": (
                     f"<document_data>\n{self._untrusted_text(text[:6000])}\n</document_data>"
                 ),
+                "filename_context": (
+                    self._untrusted_text(original_filename or "(not supplied)")[:200]
+                ),
+                "parent_context": (
+                    self._untrusted_text(relative_parent or "(root)")[:200]
+                ),
+                "existing_folders": self._untrusted_text(folders)[:6000],
             },
         )
 
@@ -189,6 +209,7 @@ class LocalLLMClient:
             confidence=confidence_value,
             uncertainties=self._string_list(data.get("uncertainties"))[:2],
             suggested_filename=self._string(data.get("suggested_filename"), limit=100),
+            suggested_folder=self._string(data.get("suggested_folder"), limit=200),
             review_required=self._boolean(data.get("review_required")),
             review_reasons=self._string_list(data.get("review_reasons")),
             raw=data,

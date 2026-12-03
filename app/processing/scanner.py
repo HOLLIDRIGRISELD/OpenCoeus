@@ -213,7 +213,7 @@ class FileScanner:
                         if self._included_folders and entry.name.lower() not in self._included_folders:
                             skipped += 1
                             continue
-                        if path.resolve() in self._excluded_paths:
+                        if self._excluded_paths and path.resolve() in self._excluded_paths:
                             skipped += 1
                             continue
                         if self.options.recursive:
@@ -222,7 +222,7 @@ class FileScanner:
                     if not entry.is_file(follow_symlinks=self.options.follow_symlinks):
                         continue
 
-                    if path.resolve() in self._excluded_paths:
+                    if self._excluded_paths and path.resolve() in self._excluded_paths:
                         skipped += 1
                         continue
                     if self._matches_pattern(path.name, self._custom_patterns):

@@ -101,9 +101,9 @@ def test_injected_result_is_only_an_unverified_suggestion(
     assert profile.title == "Pwned title"
     assert profile.title_supported is False
     assert classification.category_path == "Finance/Invoices"
-    assert classification.method.endswith("+llm-tiebreak")
+    assert classification.method.endswith("+llm-context")
     assert classification.tags == ["original"]
-    assert any("weak tie-break" in item for item in profile.uncertainties)
+    assert any("local language model selected" in item.lower() for item in classification.evidence)
 
 
 def test_model_supplied_tags_do_not_change_classification_tags(
@@ -475,6 +475,39 @@ def test_llm_document_date_must_be_parseable(context: AppContext, monkeypatch) -
     )
 
     assert profile.document_date is None
+
+
+def test_zero_llm_confidence_is_not_treated_as_missing(context: AppContext, monkeypatch) -> None:
+    monkeypatch.setattr(context.analysis, "_llm_available_with_backoff", lambda: True)
+    monkeypatch.setattr(
+        context.analysis._llm,
+        "analyze_document",
+        lambda text, categories: LocalLLMResult(
+            primary_category="Business/Reports", confidence=0.0
+        ),
+    )
+    profile = DocumentProfile(file_id=1, title="Original", title_supported=False)
+    classification = ClassificationResult(
+        primary_category="Finance",
+        secondary_category="Invoices",
+        category_path="Finance/Invoices",
+        confidence=0.9,
+        method="hybrid",
+        tags=[],
+        needs_review=False,
+    )
+
+    context.analysis._apply_llm(
+        profile,
+        classification,
+        "Quarterly figures and notes " * 6,
+        content_title_present=False,
+        categories=["Finance/Invoices", "Business/Reports"],
+    )
+
+    assert classification.category_path == "Business/Reports"
+    assert classification.confidence == 0.5
+    assert classification.needs_review is True
 
 
 def test_failed_llm_generation_starts_backoff(context: AppContext, monkeypatch) -> None:

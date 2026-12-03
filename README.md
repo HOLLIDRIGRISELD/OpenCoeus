@@ -2,7 +2,7 @@
 
 **Local-first, hybrid AI for organising and finding your documents.**
 
-OpenCoeus is a desktop application that scans a folder, understands what each document is, proposes a better filename and a sensible destination folder, and lets you approve every change before anything moves. It combines deterministic rules, local embeddings and optional local-LLM assistance. Document text, embeddings, search indexes and the audit trail never leave the machine.
+OpenCoeus is a desktop application that scans a folder, understands what each document is, proposes a better filename and a sensible destination folder, and lets you approve every change before anything moves. It combines deterministic rules, local embeddings and a local LLM. Document text, embeddings, search indexes and the audit trail never leave the machine.
 
 > The repository contains a runnable PySide6 application, a CLI with feature parity, a test suite, architecture and research documentation.
 
@@ -60,9 +60,8 @@ Keyboard: `Ctrl+1` … `Ctrl+8` switch pages, `Ctrl+R` refreshes, `Ctrl+F` jumps
 
 - Python **3.11+** (tested with 3.14)
 - A desktop environment for the GUI (the CLI works headlessly)
-- Optional: `sentence-transformers` + PyTorch for trained embeddings
-- Optional: an Ollama-compatible local runtime for the weak LLM tie-breaker
-- Optional: Tesseract for image OCR
+- Required: an Ollama-compatible local runtime with a language and embedding model (`ollama pull qwen2.5:3b-instruct && ollama pull nomic-embed-text`).
+- Optional: `sentence-transformers` + PyTorch for an in-process embedding backend; Tesseract for image OCR (without it, images are indexed by metadata only)
 
 ### Install
 
@@ -79,7 +78,6 @@ Optional extras:
 
 ```bash
 pip install -e ".[ai]"             # sentence-transformers + torch
-pip install -e ".[ocr]"            # pytesseract (Tesseract binary still required)
 ```
 
 ### Run the desktop app
@@ -181,7 +179,7 @@ These are invariants implemented and tested, not aspirations:
 - **No unapproved writes.** The planner is read-only; execution requires an approved plan. Accepting a recommendation does not move anything.
 - **No silent data loss.** Failed moves are recovered when possible, recorded with their reason, and never overwrite an unknown path.
 - **No blind undo.** Undo checks the destination still exists, the original path is free, and the content hash still matches.
-- **No cloud dependency.** There is no network code path for documents. The optional LLM client only talks to `127.0.0.1` by default.
+- **No cloud dependency.** There is no network code path for documents. The required LLM client only talks to `127.0.0.1` by default.
 
 ---
 
@@ -208,7 +206,7 @@ Most behaviour is stored in the database and editable in **Settings**:
 
 Settings updates are validated atomically: an invalid combination changes nothing.
 
-### Local LLM (optional)
+### Local LLM (required)
 
 OpenCoeus expects an Ollama-compatible HTTP API. Install Ollama once and pull the model:
 
@@ -218,7 +216,10 @@ ollama pull qwen2.5:3b-instruct
 
 The desktop app opens the Ollama desktop app (tray icon) when it starts and closes it, along
 with the server it spawns, when it closes, so no background service lingers. A runtime that is
-already listening on the endpoint is reused and left running. Enable the feature in **Settings** or `config.json`. The model is deliberately constrained: it may propose a title or act as a **weak tie-breaker** only when hybrid evidence is inconclusive. It never touches the filesystem, and its output is validated. If the runtime is absent, the application continues without it.
+already listening on the endpoint is reused and left running. The model is part of the pipeline:
+it may choose the category, propose the filename and folder, and fill in context that extraction
+missed. It never touches the filesystem and its output is validated. If the runtime is absent,
+analysis still completes with deterministic naming and is marked for review.
 
 ### Embeddings (optional)
 
@@ -243,7 +244,7 @@ app/
   ui/              PySide6 theme, widgets, workers, pages, main window
   cli.py           argparse CLI with feature parity
   demo.py          deterministic sample library
-tests/             367 pytest tests across every layer
+tests/             500+ pytest tests across every layer
 docs/              architecture, requirements, research/evaluation, ADRs, guides
 main.py            GUI entry point
 ```

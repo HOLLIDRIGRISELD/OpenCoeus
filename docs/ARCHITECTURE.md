@@ -6,7 +6,7 @@ OpenCoeus is a local-first desktop application for document understanding, organ
 
 ## 1. Design goals
 
-1. **Local and private.** Documents, extracted text, embeddings and the audit trail stay on the machine. Network access is limited to an optional loopback LLM runtime.
+1. **Local and private.** Documents, extracted text, embeddings and the audit trail stay on the machine. Network access is limited to a loopback LLM runtime.
 2. **Human authority.** The system proposes; the user decides. No file is renamed or moved without an approved plan.
 3. **Safe by construction.** No overwrite, no traversal, no blind undo. Safety is enforced by the lowest layer that touches the filesystem, not by the UI.
 4. **Graceful degradation.** Missing AI models, OCR, extractors or an LLM must reduce quality, not crash the pipeline.
@@ -187,15 +187,16 @@ The default seed taxonomy covers council/government reports, expense/spending da
 6. Suggestions are persisted with explanation, evidence and warnings; previous pending suggestions are superseded.
 7. The file status becomes `analysed` or `pending_review`.
 
-### 5.6 Local LLM (optional)
+### 5.6 Local LLM (required)
 
-`LocalLLMClient` speaks the Ollama-compatible HTTP API with the standard library. It is enabled only when configured, has a health probe and expects JSON-only output that is parsed defensively. Its role is bounded:
+`LocalLLMClient` speaks the Ollama-compatible HTTP API with the standard library. It is enabled by default and part of the required pipeline (ADR-017), has a health probe and expects JSON-only output that is parsed defensively. Its decisions are applied only after validation:
 
-- it may propose a title only when the document did not provide a supported one, and the uncertainty is recorded;
-- it may agree with a category (small confidence bump) or act as a weak tie-breaker only when the hybrid result is uncertain (low confidence, small top-two margin or no supported title) and it is at least 60% confident;
-- it can never override a strong hybrid result, execute an operation or write a file. Confident documents skip both the availability probe and the call entirely.
+- it may override the hybrid category with an allowed path, or agree with it (small confidence bump);
+- it may propose the filename stem and destination folder; both are sanitised and contained before use;
+- it may supply a title, summary, organisation and date only when extraction did not already support them;
+- it can never execute an operation or write a file.
 
-When absent, `AnalysisService` records the lower-quality path in evidence and continues.
+A low or missing model confidence, a requested review or malformed output marks the document `pending_review`. When the runtime is absent, `AnalysisService` records the gap in evidence, uses deterministic naming and still marks the result for review.
 
 ---
 
@@ -339,6 +340,6 @@ Errors derive from `OpenCoeusError` and carry a `user_message` suitable for dial
 | Rules + semantics | Explainable and robust with little data. | Rule vocabulary needs maintenance. |
 | Persisted plans | Auditability and re-validation. | More state to manage than an in-memory action list. |
 | Sequential execution | Predictable conflict detection and progress. | Slower than parallel moves on network storage. |
-| Optional local LLM | Better titles/tie-breaks on capable machines. | Additional runtime and model management. |
+| Required local LLM | Context-aware categories, names and folders. | Additional runtime and model management; a missing runtime forces review. |
 
 See [DECISIONS.md](DECISIONS.md) for the decision records and rejected alternatives.

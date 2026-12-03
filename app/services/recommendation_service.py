@@ -172,25 +172,13 @@ class RecommendationService:
         )
 
     def duplicates(self) -> list[DuplicateGroup]:
-        groups: list[DuplicateGroup] = []
-        sizes = {
-            summary.id: summary.size
-            for summary in self._files.list_summaries(limit=100_000)
-        }
-        for group in self._files.duplicate_groups():
-            files = []
-            for item in group.get("files", []):  # type: ignore[union-attr]
-                file_id = int(item["id"])  # type: ignore[index]
-                files.append(
-                    {
-                        "id": file_id,
-                        "name": item["name"],  # type: ignore[index]
-                        "path": item["path"],  # type: ignore[index]
-                        "size": sizes.get(file_id, 0),
-                    }
-                )
-            groups.append(DuplicateGroup(sha256=str(group["sha256"]), files=files))
-        return groups
+        return [
+            DuplicateGroup(
+                sha256=str(group["sha256"]),
+                files=list(group["files"]),  # type: ignore[arg-type]
+            )
+            for group in self._files.duplicate_groups()
+        ]
 
     def accept(self, file_id: int, *, mark_analysed: bool = True) -> None:
         """Accept every pending suggestion for a file."""

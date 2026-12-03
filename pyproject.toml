@@ -27,7 +27,6 @@ dependencies = [
 [project.optional-dependencies]
 ai = ["sentence-transformers>=2.7", "torch>=2.2"]
 dev = ["pytest>=8.0", "ruff>=0.5"]
-ocr = ["pytesseract>=0.3"]
 
 [project.scripts]
 opencoeus = "app.cli:main"

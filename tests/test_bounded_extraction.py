@@ -75,6 +75,40 @@ def test_image_extractor_truncates_oversized_exif_text(tmp_path: Path, monkeypat
     assert any("truncated" in warning for warning in result.warnings)
 
 
+def test_image_extractor_skips_ocr_when_exif_text_already_exists(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(image_module, "inspect_format", lambda path: "image")
+    tag = next(key for key, value in ExifTags.TAGS.items() if value == "ImageDescription")
+    ocr_calls: list[str] = []
+
+    class FakeImage:
+        width = 1
+        height = 1
+        mode = "RGB"
+        format = "PNG"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def getexif(self):
+            return {tag: "Scanned invoice 42"}
+
+    monkeypatch.setattr(image_module.Image, "open", lambda path: FakeImage())
+    monkeypatch.setattr(
+        image_module, "ocr_text", lambda path, **kwargs: ocr_calls.append(path) or ""
+    )
+
+    result = ImageExtractor(enable_ocr=True).extract(tmp_path / "image.png")
+
+    assert result.text == "Scanned invoice 42"
+    assert ocr_calls == []
+    assert result.meta["ocr"] is False
+
+
 def test_text_extractor_decodes_utf16_with_bom(tmp_path: Path) -> None:
     path = tmp_path / "utf16.txt"
     path.write_bytes("UTF-16 invoice\nAmount: €100\n".encode("utf-16"))

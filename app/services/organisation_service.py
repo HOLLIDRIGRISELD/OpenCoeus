@@ -166,16 +166,15 @@ class OrganisationService:
             return previews
 
         entries: list[PlanEntry] = []
-        records: dict[int, dict[str, object]] = {}
+        records = self._files.light_records(
+            [suggestion.file_id for suggestion in suggestions]
+        )
+        destinations = self._analyses.destination_suggestions(list(records))
         for suggestion in suggestions:
-            if not suggestion.suggested_value:
+            record = records.get(suggestion.file_id)
+            if not suggestion.suggested_value or record is None:
                 continue
-            bundle = self._analyses.get_suggestion_bundle(suggestion.file_id)
-            if bundle is None:
-                continue
-            record = bundle.get("file") or {}
-            records[suggestion.file_id] = record
-            destination = bundle.get("destination_suggestion") or {}
+            destination = destinations.get(suggestion.file_id) or {}
             confidence = _combine_confidence(
                 suggestion.confidence, destination.get("confidence")
             )

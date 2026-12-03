@@ -63,8 +63,8 @@ def test_convention_rewrite_never_collides(context: AppContext) -> None:
 
 
 def test_convention_setting_does_not_change_cache_prefix(context: AppContext) -> None:
-    before = context.analysis._cache_signature(use_llm=False)
+    before = context.analysis._cache_signature()
 
     assert context.settings.update({"naming.use_conventions": True}) == []
 
-    assert context.analysis._cache_signature(use_llm=False) == before
+    assert context.analysis._cache_signature() == before

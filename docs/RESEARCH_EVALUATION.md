@@ -23,7 +23,7 @@ where something was put.
 OpenCoeus investigates a narrow question:
 
 > Can a fully local, hybrid system — deterministic rules plus lightweight semantic models
-> plus optional local-LLM assistance — produce **useful, explainable and safe** file
+> plus a required local LLM — produce **useful, explainable and safe** file
 > organisation and retrieval for a personal document collection, without sending any
 > document content off the device and without taking irreversible action without consent?
 
@@ -41,7 +41,7 @@ automation** can be good enough to trust while remaining cheap, private and reve
 | **RQ3** | Are generated filenames accepted by users, and how much editing do they need? | Naming quality is the most visible output. |
 | **RQ4** | Do the safety mechanisms hold under adversarial and failure conditions? | Trust is a prerequisite for adoption. |
 | **RQ5** | Is the system usable without a GPU or trained embeddings installed? | Determines the real minimum hardware. |
-| **RQ6** | Does a local LLM add measurable value over the non-LLM hybrid pipeline? | Justifies an optional heavy dependency. |
+| **RQ6** | Does a local LLM add measurable value over the non-LLM hybrid pipeline? | Justifies a required heavy dependency. |
 
 ### Hypotheses
 
@@ -107,7 +107,7 @@ weights, because results are not comparable across those settings.
 1. Remove structural hints from B5.
 2. Shift fusion weights to 0.7/0.3 and 0.3/0.7 to test sensitivity.
 3. Swap the trained embedder for the hashing embedder (H5).
-4. Enable the local LLM as a tie-breaker (H6).
+4. Disable the local LLM and measure the deterministic hybrid baseline (H6).
 5. Vary chunk size / overlap and measure retrieval effect.
 6. Remove collision avoidance from naming and count resulting conflicts (should be non-zero).
 
@@ -304,7 +304,7 @@ quality on real documents.
   preserve that property: aggregate metrics only, no raw text in reports or logs.
 - Consent must be explicit and revocable; participants must be able to delete their derived
   data (database and backups) at any time.
-- The optional LLM defaults to `127.0.0.1`; any non-local endpoint is an explicit,
+- The local LLM defaults to `127.0.0.1`; any non-local endpoint is an explicit,
   documented deviation and should be excluded from "local-first" claims.
 - Automated renaming can destroy context that only the owner understands. This is why the
   design forbids unattended execution and provides undo; the study should measure whether

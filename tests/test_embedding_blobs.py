@@ -1,4 +1,4 @@
-"""Float64 BLOB embedding storage and post-purge compaction."""
+"""Float32 BLOB embedding storage and post-purge compaction."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def _analyse_one(context: AppContext, tmp_path):
     return path
 
 
-def test_embeddings_are_stored_bit_identically_as_float64_blobs(
+def test_embeddings_are_stored_bit_identically_as_float32_blobs(
     context: AppContext, tmp_path
 ) -> None:
     _analyse_one(context, tmp_path)
@@ -35,12 +35,12 @@ def test_embeddings_are_stored_bit_identically_as_float64_blobs(
     assert json_count == 0
 
     dimension, blob = rows[0]
-    assert len(blob) == dimension * 8
-    stored = np.frombuffer(blob, dtype="<f8")
+    assert len(blob) == dimension * 4
+    stored = np.frombuffer(blob, dtype="<f4")
     assert np.all(np.isfinite(stored))
 
     loaded = context.analyses.load_embeddings(context.embeddings.model_name)
-    assert np.array_equal(stored, np.asarray(loaded[0][1], dtype=np.float64))
+    assert np.array_equal(stored, np.asarray(loaded[0][1], dtype=np.float32))
 
 
 def test_legacy_json_embeddings_remain_readable(context: AppContext, tmp_path) -> None:
@@ -71,10 +71,38 @@ def test_legacy_json_embeddings_remain_readable(context: AppContext, tmp_path) -
     assert context.analyses.mean_document_vector(file_id, model) is not None
 
 
-def test_exact_text_cache_uses_float64_blobs(context: AppContext) -> None:
-    import numpy as np
-
+def test_legacy_float64_blobs_remain_readable(context: AppContext, tmp_path) -> None:
+    _analyse_one(context, tmp_path)
+    model = context.embeddings.model_name
     vector = np.linspace(-1.0, 1.0, 8, dtype=np.float64)
+
+    with context.db.engine.begin() as connection:
+        file_id, chunk_id = connection.execute(
+            text("SELECT file_id, chunk_id FROM embedding_blobs LIMIT 1")
+        ).one()
+        connection.execute(
+            text(
+                "UPDATE embedding_blobs SET dimension = :dimension, vector = :vector "
+                "WHERE file_id = :file_id AND chunk_id = :chunk_id"
+            ),
+            {
+                "dimension": vector.size,
+                "vector": vector.astype("<f8").tobytes(),
+                "file_id": file_id,
+                "chunk_id": chunk_id,
+            },
+        )
+
+    loaded = context.analyses.load_embeddings(model)
+    match = next(row for row in loaded if row[0] == file_id)
+    assert np.allclose(match[1], vector)
+    assert np.allclose(
+        context.analyses.mean_document_vector(file_id, model), vector / np.linalg.norm(vector)
+    )
+
+
+def test_exact_text_cache_uses_float32_blobs(context: AppContext) -> None:
+    vector = np.linspace(-1.0, 1.0, 8, dtype=np.float32)
     model = context.embeddings.model_name
     context.embedding_cache.set_many(model, {"hash-1": vector})
 
@@ -86,11 +114,11 @@ def test_exact_text_cache_uses_float64_blobs(context: AppContext) -> None:
     assert rows
     assert legacy == 0
     dimension, blob = rows[0]
-    assert len(blob) == dimension * 8
-    assert np.array_equal(np.frombuffer(blob, dtype="<f8"), vector)
+    assert len(blob) == dimension * 4
+    assert np.array_equal(np.frombuffer(blob, dtype="<f4"), vector)
 
     loaded = context.embedding_cache.get_many(model, ["hash-1"])
-    assert np.array_equal(loaded["hash-1"].astype(np.float64), vector)
+    assert np.array_equal(loaded["hash-1"], vector)
 
 
 def test_purge_compacts_the_database(

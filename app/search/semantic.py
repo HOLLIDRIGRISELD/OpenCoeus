@@ -37,7 +37,7 @@ class SemanticSearch:
             cancel.raise_if_cancelled()
         query_vector = self._embeddings.encode_one(query)
         best: dict[int, tuple[float, str]] = {}
-        for file_id, vector, chunk_text in self._analyses.load_embeddings(
+        for file_id, vector, chunk_text in self._analyses.iter_embeddings(
             self._embeddings.model_name
         ):
             if cancel is not None:

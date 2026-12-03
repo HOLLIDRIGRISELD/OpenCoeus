@@ -182,15 +182,15 @@ def test_startup_resets_interrupted_plans_and_files(context: AppContext, tmp_pat
         restarted.close()
 
 
-def test_semantic_search_loads_embeddings_before_scoring(
+def test_semantic_search_streams_embeddings_instead_of_loading_them(
     context: AppContext, monkeypatch
 ) -> None:
+    seen: list[str] = []
+
     class FakeAnalyses:
         def iter_embeddings(self, model: str):  # type: ignore[no-untyped-def]
-            raise AssertionError("streaming embeddings would hold the database lock")
-
-        def load_embeddings(self, model: str):  # type: ignore[no-untyped-def]
-            return [(1, np.ones(4), "invoice payment")]
+            seen.append(model)
+            yield 1, np.ones(4), "invoice payment"
 
     class FakeEmbeddings:
         model_name = "fake"
@@ -203,4 +203,5 @@ def test_semantic_search_loads_embeddings_before_scoring(
 
     hits = search.search("payment")
 
+    assert seen == ["fake"]
     assert [hit.file_id for hit in hits] == [1]

@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import shutil
 from dataclasses import dataclass
 
 from app.intelligence.embeddings import EmbeddingEngine
 from app.intelligence.llm import LocalLLMClient
+from app.processing.ocr import probe_tesseract
 
 
 @dataclass(slots=True)
 class CapabilityStatus:
-    """Human-readable status of one optional capability."""
+    """Human-readable status of one local capability."""
 
     key: str
     label: str
@@ -23,8 +23,9 @@ class CapabilityStatus:
 class ModelManager:
     """Reports which local capabilities are usable on this machine.
 
-    The application must remain functional when optional models are absent, so
-    every capability has a defined fallback (see ``fallbacks``).
+    Embeddings, the local language model and OCR are required for the full
+    context-aware pipeline. Document analysis still reports a usable result if
+    one is temporarily unavailable, but the capability card shows the gap.
     """
 
     def __init__(
@@ -51,10 +52,13 @@ class ModelManager:
             embedding_available = True
             try:
                 backend = self.embeddings.backend
+                embedding_available = backend.is_semantic
                 kind = "semantic" if backend.is_semantic else "deterministic fallback"
                 if not self.prefer_transformer:
                     kind += ", transformer disabled by settings"
                 detail = f"{backend.name} ({kind})"
+                if not backend.is_semantic:
+                    detail += " Check the local runtime and the embedding model."
             except Exception as exc:
                 embedding_available = False
                 detail = f"Embedding backend failed to load: {exc}"
@@ -74,33 +78,37 @@ class ModelManager:
 
         if probe:
             llm_available, llm_detail = self.llm.health()
+            if not llm_available:
+                llm_detail += " Context-aware names and folders are unavailable."
         else:
             llm_available, llm_detail = self.llm.enabled, "Not probed"
-        if not llm_available:
-            llm_detail += " Filename generation falls back to deterministic templates."
         statuses.append(
             CapabilityStatus(
                 "llm",
                 "Local language model",
                 llm_available,
                 llm_detail,
+                required=True,
             )
         )
 
-        tesseract = shutil.which("tesseract")
-        ocr_package = False
-        try:
-            import pytesseract  # type: ignore[import-not-found]  # noqa: F401
-
-            ocr_package = True
-        except ImportError:
-            ocr_package = False
+        if probe:
+            ocr = probe_tesseract()
+            ocr_available = ocr.available
+            ocr_detail = (
+                ocr.detail
+                if ocr.available
+                else f"{ocr.detail} Scanned images are indexed by metadata only."
+            )
+        else:
+            ocr_available, ocr_detail = True, "Not probed"
         statuses.append(
             CapabilityStatus(
                 "ocr",
                 "OCR engine",
-                bool(tesseract and ocr_package),
-                "Tesseract is installed." if tesseract and ocr_package else "Not configured; scanned images are indexed by metadata only.",
+                ocr_available,
+                ocr_detail,
+                required=True,
             )
         )
         return statuses
@@ -109,6 +117,6 @@ class ModelManager:
     def fallbacks(self) -> dict[str, str]:
         return {
             "embeddings": "Hashed n-gram vectors keep semantic search operational without a transformer.",
-            "llm": "Deterministic naming templates and keyword classification.",
-            "ocr": "Images are classified from filename, EXIF metadata and any embedded description.",
+            "llm": "Deterministic naming templates remain available for a failed local-model request.",
+            "ocr": "Vector images and unreadable scans still use filename, EXIF metadata and descriptions.",
         }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -123,3 +124,26 @@ def test_embedded_instruction_is_sent_as_untrusted_data(
     assert result is not None
     assert phrase in str(captured["prompt"])
     assert result.uncertainties == []
+
+
+def test_capability_status_without_probe_skips_health_checks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.intelligence import model_manager
+
+    def health() -> tuple[bool, str]:
+        raise AssertionError("health() must not run when probe=False")
+
+    ocr_probes: list[str] = []
+    monkeypatch.setattr(model_manager, "probe_tesseract", lambda: ocr_probes.append("ocr"))
+
+    manager = model_manager.ModelManager(
+        SimpleNamespace(requested_model="test-model"),
+        SimpleNamespace(enabled=True, health=health),
+    )
+
+    statuses = manager.statuses(probe=False)
+
+    assert [status.key for status in statuses] == ["embeddings", "llm", "ocr"]
+    assert all(status.available for status in statuses)
+    assert ocr_probes == []

@@ -133,6 +133,36 @@ def test_duplicate_lookup_is_grouped_and_skips_empty_hashes(
     assert all(grouped_calls[0].values())
 
 
+def test_preview_batches_file_and_destination_lookups(
+    context: AppContext, analysed_library: Path, monkeypatch
+) -> None:
+    light_calls: list[int] = []
+    destination_calls: list[int] = []
+    original_light = context.files.light_records
+    original_destinations = context.analyses.destination_suggestions
+
+    def counting_light(file_ids):
+        light_calls.append(len(list(file_ids)))
+        return original_light(file_ids)
+
+    def counting_destinations(file_ids):
+        destination_calls.append(len(list(file_ids)))
+        return original_destinations(file_ids)
+
+    def forbidden(_file_id: int):
+        raise AssertionError("preview must not fetch suggestions one file at a time")
+
+    monkeypatch.setattr(context.files, "light_records", counting_light)
+    monkeypatch.setattr(context.analyses, "destination_suggestions", counting_destinations)
+    monkeypatch.setattr(context.analyses, "get_suggestion_bundle", forbidden)
+
+    preview = context.organisation.build_preview()
+
+    assert preview.considered == 4
+    assert light_calls == [4]
+    assert destination_calls == [4]
+
+
 def test_second_claim_of_the_same_file_is_skipped(
     context: AppContext, tmp_path: Path, monkeypatch
 ) -> None:

@@ -32,17 +32,25 @@ class FolderRecommender:
         root: Path,
         classification: ClassificationResult,
         existing_folders: set[Path] | None = None,
+        suggested_folder: str | None = None,
+        context_confidence: float | None = None,
     ) -> FolderSuggestion:
-        parts: list[str] = []
-        for part in classification.category_path.split("/"):
-            cleaned = part.strip()
-            if not cleaned or cleaned in {".", ".."} or _INVALID_FOLDER_CHARS.search(cleaned):
-                continue
-            parts.append(cleaned)
-        parts = parts[: self.max_depth]
+        existing = existing_folders or set()
+        contextual = self._context_path(suggested_folder, existing)
+        if contextual is not None:
+            parts = list(contextual.parts)
+            source_note = "Local language model proposed this folder from the document context."
+        else:
+            parts = []
+            for part in classification.category_path.split("/"):
+                cleaned = part.strip()
+                if not cleaned or cleaned in {".", ".."} or _INVALID_FOLDER_CHARS.search(cleaned):
+                    continue
+                parts.append(cleaned)
+            parts = parts[: self.max_depth]
+            source_note = f"Classification: {classification.category_path}"
         relative = Path(*parts) if parts else Path("Unclassified")
 
-        existing = existing_folders or set()
         reuse = self._match_existing(relative, existing)
         if reuse is not None and _is_safe_relative(reuse):
             relative = reuse
@@ -56,14 +64,21 @@ class FolderRecommender:
             destination = root / relative
             reuse_note = "A new destination folder will be created if approved."
         evidence = [
+            source_note,
             f"Classification: {classification.category_path}",
             f"Classification confidence: {classification.confidence:.0%}",
             reuse_note,
         ]
         confidence = round(min(0.98, classification.confidence * 0.92), 3)
+        if contextual is not None and context_confidence is not None:
+            confidence = round(max(confidence, min(0.98, context_confidence)), 3)
+        reason = (
+            "the local language model matched the document context"
+            if contextual is not None
+            else f"the document was classified as {classification.category_path}"
+        )
         explanation = (
-            f"Grouped under '{relative.as_posix()}' because the document was classified as "
-            f"{classification.category_path}. {reuse_note}"
+            f"Grouped under '{relative.as_posix()}' because {reason}. {reuse_note}"
         )
         return FolderSuggestion(
             relative_destination=relative,
@@ -81,6 +96,35 @@ class FolderRecommender:
             if folder.as_posix().lower() == target:
                 return folder
         return None
+
+    def _context_path(
+        self, suggested_folder: str | None, existing: set[Path]
+    ) -> Path | None:
+        """Validate a model-supplied folder without allowing it to escape root."""
+
+        if not suggested_folder:
+            return None
+        value = suggested_folder.strip().replace("\\", "/")
+        if not value or value.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", value):
+            return None
+        parts: list[str] = []
+        for raw in value.split("/"):
+            part = raw.strip()
+            if (
+                not part
+                or part in {".", ".."}
+                or part.startswith(".")
+                or len(part) > 80
+                or _INVALID_FOLDER_CHARS.search(part)
+                or any(ord(char) < 32 for char in part)
+            ):
+                return None
+            parts.append(part)
+        parts = parts[: self.max_depth]
+        candidate = Path(*parts)
+        if not _is_safe_relative(candidate):
+            return None
+        return self._match_existing(candidate, existing) or candidate
 
 
 def _is_safe_relative(relative: Path) -> bool:

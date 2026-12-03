@@ -5,7 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtWidgets import QApplication, QTableWidgetItem
 
 from app.services.context import AppContext
@@ -70,6 +70,8 @@ def test_duplicates_tab_loads_only_when_selected(
         assert calls == []
 
         page.tabs.setCurrentIndex(1)
+        QThreadPool.globalInstance().waitForDone()
+        qt_app.processEvents()
         assert len(calls) == 1
 
         page.tabs.setCurrentIndex(0)

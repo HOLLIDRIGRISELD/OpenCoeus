@@ -79,8 +79,8 @@ This document defines the implemented scope of OpenCoeus and the acceptance crit
 | FR-17 | When evidence is weak, the system shall route the document to `Unclassified`/review rather than guessing. | Low evidence produces `needs_review=True` and a low confidence. |
 | FR-18 | When a category is added to the database, the system shall use its description on the next classifier build. | No code change is required; the classifier is invalidated/rebuilt. |
 | FR-19 | When a document is classified, the system shall provide human-readable evidence. | Evidence names matched terms, semantic similarity and/or the runner-up category. |
-| FR-20 | When a local LLM is available, the system shall use it only as a bounded title/tie-break aid. | Strong hybrid results are retained; LLM disagreement is recorded; no filesystem action is delegated. |
-| FR-21 | When no local LLM is available, the system shall proceed without error. | `report.llm_used` is zero; no connection errors escape. |
+| FR-20 | When the required local LLM is available, the system shall use it to decide the category, filename and folder from document context. | Validated model output overrides the hybrid result; no filesystem action is delegated. |
+| FR-21 | When the local LLM is unavailable, the system shall proceed without error and mark the result for review. | `report.llm_used` is zero, deterministic naming is used, `needs_review` is set, and no connection errors escape. |
 
 ### 3.4 Recommendations
 
@@ -295,5 +295,6 @@ These scenarios are exercised by the automated suite and can be demonstrated man
 - The user has read access to the selected folder and write access to the organisation root.
 - The filesystem is case-sensitive or case-insensitive; conflict detection resolves paths and compares lower-cased destination keys within a plan.
 - A single organisation root is configured at a time.
-- The local LLM, when used, is an untrusted advisory component.
+- The local LLM is required for full-quality results and is treated as untrusted: its decisions
+  are applied only after validation.
 - Evaluation results depend on the corpus, language and installed embedding model; the repository reports the configuration alongside any measurement.

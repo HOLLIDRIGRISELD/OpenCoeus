@@ -17,6 +17,7 @@ else:  # pragma: no cover - non-Windows hosts
     import fcntl
 
 DATA_LOCK_NAME = "organisation.lock"
+APP_LOCK_NAME = "app.lock"
 
 
 class ProcessLock:
@@ -101,4 +102,4 @@ class ProcessLock:
             fcntl.flock(file_descriptor, fcntl.LOCK_UN)
 
 
-__all__ = ["DATA_LOCK_NAME", "ProcessLock"]
+__all__ = ["APP_LOCK_NAME", "DATA_LOCK_NAME", "ProcessLock"]

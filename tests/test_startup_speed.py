@@ -12,7 +12,7 @@ from app.services.context import AppContext
 from app.ui import app as app_module
 
 
-def test_runtime_start_is_deferred_until_event_loop(monkeypatch) -> None:
+def test_runtime_start_is_deferred_until_event_loop(monkeypatch, config: AppConfig) -> None:
     events: list[str] = []
     scheduled: list[tuple[int, object]] = []
     create_kwargs: dict[str, object] = {}
@@ -74,10 +74,8 @@ def test_runtime_start_is_deferred_until_event_loop(monkeypatch) -> None:
     class FakeContext:
         settings = FakeSettings()
 
-        @staticmethod
-        def create(**kwargs):
-            create_kwargs.update(kwargs)
-            return FakeContext()
+        def __init__(self, _config, *, purge: bool = False) -> None:
+            create_kwargs["purge"] = purge
 
         def close(self) -> None:
             events.append("close")
@@ -98,6 +96,7 @@ def test_runtime_start_is_deferred_until_event_loop(monkeypatch) -> None:
         scheduled.append((delay, callback))
 
     monkeypatch.setattr(app_module, "QApplication", FakeQApplication)
+    monkeypatch.setattr(app_module, "AppConfig", SimpleNamespace(load=lambda: config))
     monkeypatch.setattr(app_module, "AppContext", FakeContext)
     monkeypatch.setattr(app_module, "MainWindow", FakeWindow)
     monkeypatch.setattr(app_module, "LocalRuntime", FakeRuntime)

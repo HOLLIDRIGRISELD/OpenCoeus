@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import sys
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -143,8 +144,8 @@ class AppConfig:
         log_level: Logging verbosity.
         max_file_size_mb: Files larger than this are skipped for extraction.
         scan_batch_size: Number of files processed between progress callbacks.
-        embedding_model: Sentence-Transformers model name, if installed.
-        prefer_transformer: Try the transformer embedding backend before
+        embedding_model: Ollama embedding model served by the local runtime.
+        prefer_transformer: Try a semantic embedding backend before
             falling back to deterministic hashing vectors.
         llm_model: Local LLM name used through the Ollama-compatible runtime.
         enable_llm: Whether to attempt local LLM assistance at all.
@@ -159,7 +160,7 @@ class AppConfig:
     log_level: str = "INFO"
     max_file_size_mb: int = 200
     scan_batch_size: int = 25
-    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_model: str = "nomic-embed-text"
     prefer_transformer: bool = True
     llm_model: str = "qwen2.5:3b-instruct"
     llm_base_url: str = "http://127.0.0.1:11434"
@@ -230,6 +231,8 @@ class AppConfig:
 
         for directory in (self.data_dir, self.backup_dir, self.log_dir):
             directory.mkdir(parents=True, exist_ok=True)
+            with suppress(OSError):
+                directory.chmod(0o700)
             probe = directory / ".write_probe"
             probe.touch()
             probe.unlink()

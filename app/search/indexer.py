@@ -15,6 +15,8 @@ from app.infrastructure.models import DocumentContent, File, FileTag, Tag
 
 logger = get_logger(__name__)
 
+REBUILD_BATCH_SIZE = 500
+
 
 class SearchIndexer:
     """Writes and rebuilds the SQLite FTS5 index."""
@@ -45,24 +47,37 @@ class SearchIndexer:
     def rebuild(self) -> int:
         """Recreate the FTS index for every file. Returns the number indexed."""
 
-        with self._db.batch():
-            with self._db.session() as session:
-                rows = session.execute(
-                    select(File.id, File.current_name, DocumentContent.text).outerjoin(
-                        DocumentContent, DocumentContent.file_id == File.id
-                    )
-                ).all()
-                tags: dict[int, list[str]] = {}
-                for file_id, name in session.execute(
-                    select(FileTag.file_id, Tag.name).join(
-                        Tag, FileTag.tag_id == Tag.id
-                    )
-                ):
-                    tags.setdefault(file_id, []).append(name)
-            payload = [
+        total = 0
+        with self._db.batch(), self._db.session() as session:
+            rows = session.execute(
+                select(File.id, File.current_name, DocumentContent.text)
+                .outerjoin(DocumentContent, DocumentContent.file_id == File.id)
+                .order_by(File.id)
+            ).yield_per(REBUILD_BATCH_SIZE)
+            batch: list[tuple[int, str, str | None]] = []
+            for row in rows:
+                batch.append(row)
+                if len(batch) >= REBUILD_BATCH_SIZE:
+                    total += self._write_batch(session, batch)
+                    batch.clear()
+            if batch:
+                total += self._write_batch(session, batch)
+        logger.info("Rebuilt FTS index for %d files", total)
+        return total
+
+    def _write_batch(self, session, rows: list[tuple[int, str, str | None]]) -> int:  # type: ignore[no-untyped-def]
+        file_ids = [file_id for file_id, _, _ in rows]
+        tags: dict[int, list[str]] = {}
+        for file_id, name in session.execute(
+            select(FileTag.file_id, Tag.name)
+            .join(Tag, FileTag.tag_id == Tag.id)
+            .where(FileTag.file_id.in_(file_ids))
+        ):
+            tags.setdefault(file_id, []).append(name)
+        self._db.upsert_fts_many(
+            [
                 (file_id, filename, content or "", " ".join(tags.get(file_id, [])))
                 for file_id, filename, content in rows
             ]
-            self._db.upsert_fts_many(payload)
-        logger.info("Rebuilt FTS index for %d files", len(payload))
-        return len(payload)
+        )
+        return len(rows)

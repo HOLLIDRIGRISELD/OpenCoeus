@@ -43,6 +43,13 @@ from app.infrastructure.models import (
 from app.infrastructure.repositories._helpers import category_path_map
 
 IDF_CORPUS_MAX_TEXTS = 2000
+
+
+def _decode_vector(blob: bytes, dimension: int) -> np.ndarray:
+    """Decode a stored vector; older rows used float64, new rows use float32."""
+
+    dtype = "<f8" if len(blob) == dimension * 8 else "<f4"
+    return np.frombuffer(blob, dtype=dtype)
 IDF_CORPUS_CHARS_PER_TEXT = 2000
 IDF_CORPUS_MAX_CHARS = 4_000_000
 
@@ -273,6 +280,10 @@ class AnalysisRepository:
         }
         if profile.llm_filename:
             extra["llm_filename"] = profile.llm_filename
+        if profile.llm_folder:
+            extra["llm_folder"] = profile.llm_folder
+        if profile.llm_confidence is not None:
+            extra["llm_confidence"] = profile.llm_confidence
         if rule_decision:
             extra["rule_decision"] = rule_decision
         if accepted_name:
@@ -482,6 +493,40 @@ class AnalysisRepository:
                 .where(Suggestion.status.in_(["pending", "accepted"]))
             )
             return int(total or 0)
+
+    def destination_suggestions(
+        self, file_ids: Sequence[int]
+    ) -> dict[int, dict[str, object]]:
+        """Return the newest destination suggestion details for each file."""
+
+        if not file_ids:
+            return {}
+        with self._db.session() as session:
+            rows = session.execute(
+                select(
+                    Suggestion.file_id,
+                    Suggestion.suggested_value,
+                    Suggestion.confidence_score,
+                    Suggestion.explanation,
+                )
+                .where(
+                    Suggestion.file_id.in_(file_ids),
+                    Suggestion.suggestion_type == "destination",
+                    Suggestion.status.in_(["pending", "accepted"]),
+                )
+                .order_by(Suggestion.id.desc())
+            ).all()
+        result: dict[int, dict[str, object]] = {}
+        for file_id, value, confidence, explanation in rows:
+            result.setdefault(
+                file_id,
+                {
+                    "value": value,
+                    "confidence": confidence,
+                    "explanation": explanation,
+                },
+            )
+        return result
 
     @staticmethod
     def _destination_map(session, file_ids: list[int]) -> dict[int, str]:  # type: ignore[no-untyped-def]
@@ -695,6 +740,8 @@ class AnalysisRepository:
                 "review_required": bool((analysis.extra or {}).get("review_required", False)),
                 "review_reasons": list((analysis.extra or {}).get("review_reasons", [])),
                 "llm_filename": (analysis.extra or {}).get("llm_filename"),
+                "llm_folder": (analysis.extra or {}).get("llm_folder"),
+                "llm_confidence": (analysis.extra or {}).get("llm_confidence"),
                 "extracted_evidence": list((analysis.extra or {}).get("extracted_evidence", [])),
                 "inferred_evidence": list((analysis.extra or {}).get("inferred_evidence", [])),
             }
@@ -823,7 +870,7 @@ class AnalysisRepository:
                         "chunk_id": chunk_id,
                         "model_name": model_name,
                         "dimension": int(vector.shape[0]),
-                        "vector": np.asarray(vector, dtype="<f8").tobytes(),
+                        "vector": np.asarray(vector, dtype="<f4").tobytes(),
                         "created_at": utcnow(),
                     }
                     for chunk_id, vector in zip(chunks, vectors, strict=True)
@@ -899,9 +946,8 @@ class AnalysisRepository:
                     )
                 )
 
-            chunk_ids: dict[int, int] = {}
-            for chunk in source_chunks:
-                copy = DocumentChunkRecord(
+            copies = [
+                DocumentChunkRecord(
                     file_id=target_id,
                     chunk_index=chunk.chunk_index,
                     text=chunk.text,
@@ -909,9 +955,14 @@ class AnalysisRepository:
                     heading=chunk.heading,
                     token_estimate=chunk.token_estimate,
                 )
-                session.add(copy)
-                session.flush()
-                chunk_ids[chunk.id] = copy.id
+                for chunk in source_chunks
+            ]
+            session.add_all(copies)
+            # One flush assigns every new ID; source and copy share chunk order.
+            session.flush()
+            chunk_ids = {
+                chunk.id: copy.id for chunk, copy in zip(source_chunks, copies, strict=True)
+            }
 
             for vector_row in source_embeddings:
                 session.add(
@@ -999,27 +1050,32 @@ class AnalysisRepository:
             analysis.document_type = None
             extra = dict(analysis.extra or {})
             extra.pop("llm_filename", None)
+            extra.pop("llm_folder", None)
+            extra.pop("llm_confidence", None)
             analysis.extra = extra
 
     def mean_document_vector(self, file_id: int, model_name: str) -> np.ndarray | None:
         """Return the normalised mean of a file's stored chunk vectors."""
 
         with self._db.session() as session:
-            rows = session.scalars(
-                select(EmbeddingBlob.vector).where(
-                    EmbeddingBlob.file_id == file_id, EmbeddingBlob.model_name == model_name
+            rows = session.execute(
+                select(EmbeddingBlob.vector, EmbeddingBlob.dimension).where(
+                    EmbeddingBlob.file_id == file_id,
+                    EmbeddingBlob.model_name == model_name,
                 )
             ).all()
-            if not rows:
+            if rows:
+                vectors = [_decode_vector(blob, dimension) for blob, dimension in rows]
+            else:
                 legacy = session.scalars(
                     select(Embedding.vector).where(
                         Embedding.file_id == file_id, Embedding.model_name == model_name
                     )
                 ).all()
-                rows = [np.asarray(value, dtype="<f8").tobytes() for value in legacy]
-        if not rows:
+                vectors = [np.asarray(value, dtype=np.float64) for value in legacy]
+        if not vectors:
             return None
-        mean = np.mean([np.frombuffer(value, dtype="<f8") for value in rows], axis=0)
+        mean = np.mean(vectors, axis=0)
         norm = float(np.linalg.norm(mean))
         return mean / norm if norm > 0 else None
 
@@ -1028,15 +1084,20 @@ class AnalysisRepository:
 
         with self._db.session() as session:
             rows = session.execute(
-                select(EmbeddingBlob.file_id, EmbeddingBlob.vector, DocumentChunkRecord.text)
+                select(
+                    EmbeddingBlob.file_id,
+                    EmbeddingBlob.vector,
+                    EmbeddingBlob.dimension,
+                    DocumentChunkRecord.text,
+                )
                 .join(DocumentChunkRecord, DocumentChunkRecord.id == EmbeddingBlob.chunk_id)
                 .where(EmbeddingBlob.model_name == model_name)
                 .order_by(EmbeddingBlob.file_id, EmbeddingBlob.chunk_id)
             ).yield_per(1000)
             blob_files: set[int] = set()
-            for file_id, vector, text in rows:
+            for file_id, vector, dimension, text in rows:
                 blob_files.add(file_id)
-                yield file_id, np.frombuffer(vector, dtype="<f8"), text or ""
+                yield file_id, _decode_vector(vector, dimension), text or ""
 
             legacy = session.execute(
                 select(Embedding.file_id, Embedding.vector, DocumentChunkRecord.text)

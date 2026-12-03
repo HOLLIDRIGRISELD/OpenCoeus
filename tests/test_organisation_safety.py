@@ -35,8 +35,8 @@ def _approved_plan(context, analysed_library) -> int:
 
 
 @contextmanager
-def _held_data_lock(data_dir: Path):  # type: ignore[no-untyped-def]
-    path = data_dir / "organisation.lock"
+def _held_lock(data_dir: Path, name: str = "organisation.lock"):  # type: ignore[no-untyped-def]
+    path = data_dir / name
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as handle:
         handle.seek(0, os.SEEK_END)
@@ -67,7 +67,7 @@ def test_data_lock_blocks_revalidate_and_restore_during_execution(
     live = context.config.db_path
     before = live.read_bytes()
 
-    with _held_data_lock(context.config.data_dir):
+    with _held_lock(context.config.data_dir):
         with pytest.raises(OperationConflictError, match="(?i)another"):
             context.organisation.revalidate(plan_id)
         with pytest.raises(OperationConflictError, match="(?i)another"):
@@ -78,9 +78,20 @@ def test_data_lock_blocks_revalidate_and_restore_during_execution(
         context.organisation.revalidate(plan_id)
 
 
+def test_restore_is_blocked_while_the_gui_lock_is_held(context) -> None:
+    backup = context.recovery.backup()
+    live = context.config.db_path
+    before = live.read_bytes()
+
+    with _held_lock(context.config.data_dir, "app.lock"):
+        with pytest.raises(OperationConflictError):
+            context.recovery.restore(backup)
+        assert live.read_bytes() == before
+
+
 def test_undo_uses_the_cross_process_data_lock(context) -> None:
     with (
-        _held_data_lock(context.config.data_dir),
+        _held_lock(context.config.data_dir),
         pytest.raises(OperationConflictError, match="(?i)another"),
     ):
         context.recovery.undo(1)

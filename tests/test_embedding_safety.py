@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from pathlib import Path
@@ -261,3 +262,34 @@ def test_encode_releases_lock_before_persistent_cache_db_calls() -> None:
     assert errors == []
     np.testing.assert_allclose(results["alpha"], [[1.0, 0.0]])
     np.testing.assert_allclose(results["beta"], [[1.0, 0.0]])
+
+
+def test_ollama_backend_normalises_vectors_and_reports_dimension(monkeypatch) -> None:
+    class Response:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+
+        def read(self, _size: int = -1) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+    def fake_urlopen(request, timeout):  # type: ignore[no-untyped-def]
+        payload = json.loads(request.data)
+        assert timeout == 60.0
+        vectors = [[3.0, 4.0]] if len(payload["input"]) == 1 else [[3.0, 4.0], [0.0, 2.0]]
+        return Response(json.dumps({"embeddings": vectors}).encode("utf-8"))
+
+    monkeypatch.setattr(embeddings_module.urllib.request, "urlopen", fake_urlopen)
+
+    backend = embeddings_module.OllamaEmbeddingBackend(
+        "http://127.0.0.1:11434", "nomic-embed-text"
+    )
+
+    assert backend.dimension == 2
+    matrix = backend.encode(["alpha", "beta"])
+    np.testing.assert_allclose(np.linalg.norm(matrix, axis=1), [1.0, 1.0], rtol=1e-6)
