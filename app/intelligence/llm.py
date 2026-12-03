@@ -29,6 +29,16 @@ logger = get_logger(__name__)
 _PROMPT_DIR = Path(__file__).parent / "prompts"
 _MAX_RESPONSE_BYTES = 1_000_000
 _DOCUMENT_DELIMITER = re.compile(r"</?document_data\s*>", re.IGNORECASE)
+_WORD = re.compile(r"[a-z0-9]{3,}")
+_FOLDER_STOPWORDS = frozenset(
+    {"the", "and", "for", "with", "from", "this", "that", "into", "under", "documents"}
+)
+
+# Bump when document_analysis.txt changes so cached model output is not reused.
+LLM_PROMPT_VERSION = "2026-12-03.1"
+_DOCUMENT_CHAR_LIMIT = 3000
+_FOLDER_LIMIT = 10
+_MAX_OUTPUT_TOKENS = 250
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -78,7 +88,7 @@ class LocalLLMClient:
         base_url: str = "http://127.0.0.1:11434",
         model: str = "qwen2.5:3b-instruct",
         *,
-        timeout: float = 60.0,
+        timeout: float = 180.0,
         enabled: bool = True,
     ) -> None:
         problem = validate_loopback_url(base_url)
@@ -143,15 +153,18 @@ class LocalLLMClient:
         if not self.enabled:
             return None
 
-        folders = "\n".join(
-            f"- {folder}" for folder in (existing_folders or [])[:80]
-        ) or "- (no existing folders under the organisation root)"
+        ranked = self._rank_folders(existing_folders or [], text, original_filename)
+        folders = "\n".join(f"- {folder}" for folder in ranked) or (
+            "- (no existing folders under the organisation root)"
+        )
         prompt = self._render_prompt(
             "document_analysis.txt",
             {
                 "categories": "\n".join(f"- {category}" for category in categories),
                 "document_text": (
-                    f"<document_data>\n{self._untrusted_text(text[:6000])}\n</document_data>"
+                    f"<document_data>\n"
+                    f"{self._untrusted_text(text[:_DOCUMENT_CHAR_LIMIT])}\n"
+                    "</document_data>"
                 ),
                 "filename_context": (
                     self._untrusted_text(original_filename or "(not supplied)")[:200]
@@ -159,18 +172,24 @@ class LocalLLMClient:
                 "parent_context": (
                     self._untrusted_text(relative_parent or "(root)")[:200]
                 ),
-                "existing_folders": self._untrusted_text(folders)[:6000],
+                "existing_folders": self._untrusted_text(folders)[:2000],
             },
         )
+        output_schema = self._output_schema(categories)
 
         data: dict[str, object] | None = None
-        for num_predict in (400, 800):
+        for attempt in range(2):
             payload = {
                 "model": self.model,
                 "prompt": prompt,
                 "stream": False,
-                "format": "json",
-                "options": {"temperature": 0.1, "num_predict": num_predict},
+                "format": output_schema,
+                "keep_alive": -1,
+                "options": {
+                    "temperature": 0,
+                    "num_ctx": 8192,
+                    "num_predict": _MAX_OUTPUT_TOKENS * (attempt + 1),
+                },
             }
             try:
                 response = self._request("/api/generate", payload)
@@ -215,6 +234,58 @@ class LocalLLMClient:
             raw=data,
         )
         return result
+
+    @staticmethod
+    def _output_schema(categories: list[str]) -> dict[str, object]:
+        nullable_string: dict[str, object] = {"type": ["string", "null"]}
+        category: dict[str, object] = {"type": "string"}
+        if categories:
+            category["enum"] = list(dict.fromkeys(categories))
+        fields: dict[str, dict[str, object]] = {
+            "title": nullable_string,
+            "summary": nullable_string,
+            "primary_category": category,
+            "organisation": nullable_string,
+            "document_date": nullable_string,
+            "key_topics": {"type": "array", "items": {"type": "string"}},
+            "suggested_filename": nullable_string,
+            "suggested_folder": nullable_string,
+            "confidence": {"type": "number"},
+            "uncertainties": {"type": "array", "items": {"type": "string"}},
+            "review_required": {"type": "boolean"},
+            "review_reasons": {"type": "array", "items": {"type": "string"}},
+        }
+        return {
+            "type": "object",
+            "properties": fields,
+            "required": list(fields),
+        }
+
+    @classmethod
+    def _rank_folders(
+        cls,
+        folders: list[str],
+        text: str,
+        filename: str | None,
+        *,
+        limit: int = _FOLDER_LIMIT,
+    ) -> list[str]:
+        """Return the folders that share the most terms with the document."""
+        wanted = cls._terms(f"{text} {filename or ''}")
+        scored = sorted(
+            ((len(wanted & cls._terms(folder)), folder) for folder in folders),
+            key=lambda item: (-item[0], item[1].casefold()),
+        )
+        return [folder for _, folder in scored[:limit]]
+
+    @staticmethod
+    def _terms(value: str) -> set[str]:
+        terms: set[str] = set()
+        for word in _WORD.findall(value.casefold()):
+            if word in _FOLDER_STOPWORDS:
+                continue
+            terms.add(word[:-1] if len(word) > 4 and word.endswith("s") else word)
+        return terms
 
     @staticmethod
     def _untrusted_text(text: str) -> str:

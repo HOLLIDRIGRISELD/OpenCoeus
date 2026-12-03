@@ -66,7 +66,7 @@ from app.intelligence.entities import (
 )
 from app.intelligence.folder_recommender import FolderRecommender, existing_relative_folders
 from app.intelligence.keywords import extract_keywords
-from app.intelligence.llm import LocalLLMClient
+from app.intelligence.llm import LLM_PROMPT_VERSION, LocalLLMClient, LocalLLMResult
 from app.intelligence.naming_engine import NamingEngine
 from app.intelligence.summarisation import extractive_summary
 from app.processing.chunking import chunk_text
@@ -80,6 +80,7 @@ from app.services.settings_service import SettingsService
 logger = get_logger(__name__)
 
 _LLM_FAILURE_COOLDOWN_SECONDS = 30.0
+_UNSET = object()
 
 FOLDER_CACHE_LIMIT = 20
 EXTRACTION_WORKERS = 4
@@ -101,6 +102,7 @@ class AnalysisSettings:
     prefer_transformer: bool
     organisation_root: Path | None
     feedback_present: bool
+    llm_model: str
 
     def cache_signature(self, cache_available: bool) -> tuple[str, bool]:
         enabled = cache_available and not self.feedback_present
@@ -111,6 +113,8 @@ class AnalysisSettings:
             CLASSIFIER_VERSION,
             str(self.low_confidence),
             str(self.high_confidence),
+            self.llm_model,
+            LLM_PROMPT_VERSION,
         )
         return "|".join(parts), enabled
 
@@ -180,6 +184,7 @@ class AnalysisService:
         self._llm_state: bool | None = None
         self._llm_failed_at: float | None = None
         self._llm_runtime: tuple[str, str, bool] | None = None
+        self._last_llm_result: LocalLLMResult | None = None
 
     def analyse_pending(
         self,
@@ -546,24 +551,36 @@ class AnalysisService:
             cache_payload_classification = asdict(classification)
             profile = self._build_profile(file_id, record, extraction, classification, keywords)
 
-        # The cache stores deterministic extraction and the hybrid classification,
-        # not model output, so the local model still runs on a cache hit.
-        llm_used = (
-            self._apply_llm(
-                profile,
-                classification,
-                extraction.text,
-                content_title_present=profile.title_supported,
-                categories=category_paths,
-                settings=snapshot,
-                extension=extension,
-                filename=filename,
-                relative_parent=self._relative_parent(path, root, configured),
-                existing_folders=[item.as_posix() for item in existing_folders],
-            )
-            if use_llm
-            else False
-        )
+        # The model only runs when the hybrid classifier is not already confident.
+        # Validated model output is cached with the extraction so re-runs skip it.
+        cached_llm: LocalLLMResult | None = None
+        if cached is not None:
+            stored_llm = cached[0].get("llm")
+            if isinstance(stored_llm, dict):
+                cached_llm = LocalLLMResult(**stored_llm)
+        self._last_llm_result = None
+        if use_llm and (
+            cached_llm is not None or classification.confidence < snapshot.high_confidence
+        ):
+            llm_kwargs = {
+                "content_title_present": profile.title_supported,
+                "categories": category_paths,
+                "settings": snapshot,
+                "extension": extension,
+                "filename": filename,
+                "relative_parent": self._relative_parent(path, root, configured),
+                "existing_folders": [item.as_posix() for item in existing_folders],
+            }
+            if cached_llm is not None:
+                llm_used = self._apply_llm(
+                    profile, classification, extraction.text, result=cached_llm, **llm_kwargs
+                )
+            else:
+                llm_used = self._apply_llm(
+                    profile, classification, extraction.text, **llm_kwargs
+                )
+        else:
+            llm_used = False
         if is_source_code(filename, classification.category_path):
             profile.document_type = None
             profile.llm_filename = None
@@ -643,6 +660,11 @@ class AnalysisService:
                             "extraction": asdict(extraction),
                             "chunks": [asdict(chunk) for chunk in chunks],
                             "classification": cache_payload_classification,
+                            "llm": (
+                                asdict(self._last_llm_result)
+                                if self._last_llm_result is not None
+                                else None
+                            ),
                         },
                         chunk_vectors,
                     )
@@ -884,6 +906,7 @@ class AnalysisService:
             prefer_transformer=self._settings.prefer_transformer,
             organisation_root=resolved,
             feedback_present=bool(self._feedback_provider and self._feedback_provider()),
+            llm_model=self._settings.llm_model,
         )
 
     def _cache_signature(self) -> tuple[str, bool]:
@@ -1023,32 +1046,38 @@ class AnalysisService:
         filename: str | None = None,
         relative_parent: str | None = None,
         existing_folders: list[str] | None = None,
+        result: object = _UNSET,
     ) -> bool:
         if not text.strip() and not filename:
             return False
-        if not self._llm_available_with_backoff():
-            profile.uncertainties.append(
-                "The required local language model was unavailable; deterministic naming was used."
-            )
-            classification.needs_review = True
-            return False
         categories = categories if categories is not None else self._analyses.category_paths()
-        context_kwargs: dict[str, object] = {}
-        if filename is not None:
-            context_kwargs["original_filename"] = filename
-        if relative_parent is not None:
-            context_kwargs["relative_parent"] = relative_parent
-        if existing_folders is not None:
-            context_kwargs["existing_folders"] = existing_folders
-        result = self._llm.analyze_document(text, categories, **context_kwargs)
-        if result is None:
-            self._llm_failed_at = time.monotonic()
-            self._llm_state = None
-            profile.uncertainties.append(
-                "The required local language model did not return a valid result; "
-                "deterministic naming was used."
-            )
-            classification.needs_review = True
+        if result is _UNSET:
+            if not self._llm_available_with_backoff():
+                profile.uncertainties.append(
+                    "The required local language model was unavailable; deterministic naming was used."
+                )
+                classification.needs_review = True
+                return False
+            context_kwargs: dict[str, object] = {}
+            if filename is not None:
+                context_kwargs["original_filename"] = filename
+            if relative_parent is not None:
+                context_kwargs["relative_parent"] = relative_parent
+            if existing_folders is not None:
+                context_kwargs["existing_folders"] = existing_folders
+            fetched = self._llm.analyze_document(text, categories, **context_kwargs)
+            if fetched is None:
+                self._llm_failed_at = time.monotonic()
+                self._llm_state = None
+                profile.uncertainties.append(
+                    "The required local language model did not return a valid result; "
+                    "deterministic naming was used."
+                )
+                classification.needs_review = True
+                return False
+            result = fetched
+            self._last_llm_result = fetched
+        if not isinstance(result, LocalLLMResult):
             return False
         if not any(
             (

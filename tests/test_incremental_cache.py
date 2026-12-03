@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from app.domain.models import ClassificationResult
+from app.intelligence.llm import LocalLLMResult
 from app.services import scanning_service
 from app.services.context import AppContext
 from tests.test_quality_gate import _library, _snapshot
@@ -78,6 +80,68 @@ def test_analysis_cache_is_used_when_the_llm_is_enabled(
     assert second.analysed == first.analysed
     assert len(extraction_calls) == first_extractions
     assert len(llm_calls) == first_llm_calls * 2
+
+
+def test_validated_llm_output_is_reused_from_the_analysis_cache(
+    context: AppContext, tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "library"
+    _library(root)
+
+    llm_calls: list[str] = []
+    monkeypatch.setattr(context.analysis, "_llm_available_with_backoff", lambda: True)
+    monkeypatch.setattr(
+        context.analysis._llm,
+        "analyze_document",
+        lambda text, categories, **kwargs: llm_calls.append(text)
+        or LocalLLMResult(title="Model title", summary="Model summary"),
+    )
+
+    context.scanning.scan(root)
+    first = context.analysis.analyse_pending(use_llm=True)
+    first_calls = len(llm_calls)
+    assert first_calls > 0
+
+    context.db.purge_session_data()
+    context.scanning.scan(root)
+    second = context.analysis.analyse_pending(use_llm=True)
+
+    assert second.analysed == first.analysed
+    assert len(llm_calls) == first_calls
+
+
+def test_confident_classification_skips_the_llm(
+    context: AppContext, tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "library"
+    _library(root)
+    context.scanning.scan(root)
+
+    llm_calls: list[str] = []
+    monkeypatch.setattr(context.analysis, "_llm_available_with_backoff", lambda: True)
+    monkeypatch.setattr(
+        context.analysis._llm,
+        "analyze_document",
+        lambda text, categories, **kwargs: llm_calls.append(text),
+    )
+    monkeypatch.setattr(
+        context.analysis,
+        "_classify",
+        lambda *args, **kwargs: ClassificationResult(
+            primary_category="Finance",
+            secondary_category="Invoices",
+            category_path="Finance/Invoices",
+            confidence=0.99,
+            method="hybrid",
+            tags=[],
+            needs_review=False,
+        ),
+    )
+
+    report = context.analysis.analyse_pending(use_llm=True)
+
+    assert report.analysed > 0
+    assert llm_calls == []
 
 
 def test_unchanged_files_are_not_rehashed(

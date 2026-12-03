@@ -26,7 +26,8 @@ def test_remote_llm_base_url_is_rejected() -> None:
 
 
 def test_local_llm_timeout_allows_for_a_cold_model_load() -> None:
-    assert 30.0 <= LocalLLMClient(enabled=True).timeout <= 60.0
+    # A full CPU generation took ~78 s in the measured baseline; allow headroom.
+    assert 120.0 <= LocalLLMClient(enabled=True).timeout <= 300.0
 
 
 @pytest.mark.parametrize(

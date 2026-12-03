@@ -127,6 +127,35 @@ def test_unused_model_fields_are_not_requested_or_parsed(monkeypatch) -> None:
         assert not hasattr(result, name)
 
 
+def test_prompt_sends_only_ranked_folders_and_a_json_schema(monkeypatch) -> None:
+    client = LocalLLMClient(enabled=True)
+    captured: dict[str, object] = {}
+
+    def fake_request(path: str, payload: dict[str, object] | None = None) -> dict[str, object]:
+        captured.update(payload or {})
+        return {"response": json.dumps({"title": "Invoice", "primary_category": "Finance"})}
+
+    monkeypatch.setattr(client, "_request", fake_request)
+    folders = [f"Archive/{index}/Unrelated{index}" for index in range(20)]
+    client.analyze_document(
+        "Invoice number 42, amount due 10.00",
+        ["Finance", "Education"],
+        existing_folders=[*folders, "Finance/Invoices"],
+    )
+
+    prompt = str(captured["prompt"])
+    assert "Finance/Invoices" in prompt
+    assert prompt.count("- Archive/") == 9
+    schema = captured["format"]
+    assert isinstance(schema, dict)
+    assert schema["properties"]["primary_category"]["enum"] == ["Finance", "Education"]
+    options = captured["options"]
+    assert isinstance(options, dict)
+    assert options["num_ctx"] == 8192
+    assert options["num_predict"] == 250
+    assert captured["keep_alive"] == -1
+
+
 def test_malformed_json_retries_once(monkeypatch) -> None:
     calls: list[dict[str, object] | None] = []
     second = _reply(uncertainties=[f"unknown-{index}" for index in range(4)])
@@ -135,7 +164,7 @@ def test_malformed_json_retries_once(monkeypatch) -> None:
     result = client.analyze_document("Quarterly report text", ["Finance"])
 
     assert len(calls) == 2
-    assert calls[0] is not None and calls[0]["options"]["num_predict"] == 400
-    assert calls[1] is not None and calls[1]["options"]["num_predict"] == 800
+    assert calls[0] is not None and calls[0]["options"]["num_predict"] == 250
+    assert calls[1] is not None and calls[1]["options"]["num_predict"] == 500
     assert result is not None
     assert len(result.uncertainties) <= 2
