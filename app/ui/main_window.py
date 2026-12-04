@@ -60,17 +60,13 @@ class MainWindow(QMainWindow):
         self._current_key = "dashboard"
         self._dirty_pages: set[str] = set()
         self._restoring = False
+        self._setup_offer_scheduled = False
 
         self.setWindowTitle(f"{APP_NAME} — local-first file intelligence")
         self._size_for_screen()
         self._build()
         self._connect()
         self.navigate("dashboard", force=True)
-        QTimer.singleShot(0, self._offer_setup_if_visible)
-
-    def _offer_setup_if_visible(self) -> None:
-        if self.isVisible():
-            self._offer_setup()
 
     def _offer_setup(self) -> None:
         settings_page = self.pages.get("settings")
@@ -105,6 +101,9 @@ class MainWindow(QMainWindow):
 
         super().showEvent(event)
         self._update_responsive_layout()
+        if not self._setup_offer_scheduled:
+            self._setup_offer_scheduled = True
+            QTimer.singleShot(0, self._offer_setup)
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt naming
         """Reflow the shell whenever the window or the screen changes size."""

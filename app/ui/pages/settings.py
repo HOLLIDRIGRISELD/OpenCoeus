@@ -37,6 +37,10 @@ from app.ui.widgets import (
 
 TEMPLATE_TOKENS = "{title}, {category}, {subject}, {document_type}, {organisation}, {date}, {year}, {original}"
 
+# The app spawns its own Ollama runtime just after the window appears; give the
+# startup check time to see it before concluding the runtime is missing.
+_STARTUP_WAIT_SECONDS = 20.0
+
 
 class SettingsPage(BasePage):
     """Everything configurable, with validation and a capability report."""
@@ -230,7 +234,7 @@ class SettingsPage(BasePage):
         self.probe_button.clicked.connect(self._probe)
         row.addWidget(self.probe_button)
         self.setup_button = QPushButton("Set up missing tools")
-        self.setup_button.clicked.connect(self._setup_local_ai)
+        self.setup_button.clicked.connect(lambda: self._setup_local_ai())
         row.addWidget(self.setup_button)
         row.addStretch(1)
         card.add_layout(row)
@@ -380,7 +384,7 @@ class SettingsPage(BasePage):
         if self._setup_offered:
             return
         self._setup_offered = True
-        self._setup_local_ai()
+        self._setup_local_ai(wait_seconds=_STARTUP_WAIT_SECONDS)
 
     def _local_setup(self) -> LocalSetup:
         return LocalSetup(
@@ -389,12 +393,12 @@ class SettingsPage(BasePage):
             embedding_model=self.ctx.settings.embedding_model,
         )
 
-    def _setup_local_ai(self) -> None:
+    def _setup_local_ai(self, *, wait_seconds: float = 0.0) -> None:
         self.setup_button.setEnabled(False)
         self._feedback("Checking missing capabilities…", FAINT)
 
         def check(_progress, _cancel):  # type: ignore[no-untyped-def]
-            return self._local_setup().plan()
+            return self._local_setup().plan(wait_seconds=wait_seconds)
 
         def confirmed(steps: object) -> None:
             self.setup_button.setEnabled(True)
@@ -411,6 +415,7 @@ class SettingsPage(BasePage):
                 self,
                 "Set up local AI",
                 f"OpenCoeus will perform these actions:\n\n{body}\n\nContinue?",
+                defaultButton=QMessageBox.StandardButton.No,
             )
             if answer != QMessageBox.StandardButton.Yes:
                 self._feedback("Setup skipped. Use “Set up missing tools” when ready.", AMBER)
@@ -426,8 +431,8 @@ class SettingsPage(BasePage):
     def _run_setup(self, plan: list[SetupStep]) -> None:
         self.setup_button.setEnabled(False)
 
-        def work(progress, _cancel):  # type: ignore[no-untyped-def]
-            self._local_setup().run(plan, progress)
+        def work(progress, cancel):  # type: ignore[no-untyped-def]
+            self._local_setup().run(plan, progress, cancel=cancel)
 
         def done(_result: object) -> None:
             self.setup_button.setEnabled(True)

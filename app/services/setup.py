@@ -21,15 +21,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.config import validate_loopback_url
+from app.core.progress import CancellationToken, OperationCancelled
 from app.processing.ocr import probe_tesseract
 
 OLLAMA_PACKAGE = "Ollama.Ollama"
 TESSERACT_PACKAGE = "UB-Mannheim.TesseractOCR"
 
-_TESSERACT_DIRS = (
-    r"C:\Program Files\Tesseract-OCR",
-    r"C:\Program Files (x86)\Tesseract-OCR",
-)
 _PROBE_TIMEOUT_SECONDS = 5.0
 _INSTALL_TIMEOUT_SECONDS = 1800.0
 _PULL_TIMEOUT_SECONDS = 1800.0
@@ -55,6 +52,8 @@ class SetupError(RuntimeError):
 def _tags(base_url: str) -> set[str] | None:
     """Return installed model names, or ``None`` when the runtime is unreachable."""
 
+    if validate_loopback_url(base_url):
+        return None
     try:
         with urllib.request.urlopen(
             f"{base_url.rstrip('/')}/api/tags", timeout=_PROBE_TIMEOUT_SECONDS
@@ -101,7 +100,8 @@ def _install(package_id: str) -> None:
         completed = subprocess.run(
             command,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_INSTALL_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -109,7 +109,9 @@ def _install(package_id: str) -> None:
     if completed.returncode != 0:
         output = (completed.stderr or completed.stdout).strip()
         reason = output or f"winget returned {completed.returncode}"
-        raise SetupError(f"Installing {package_id} failed: {reason}")
+        raise SetupError(
+            f"Installing {package_id} failed:\n{' '.join(command)}\n{reason}"
+        )
 
 
 def _pull_model(base_url: str, model: str) -> None:
@@ -139,24 +141,59 @@ def _pull_model(base_url: str, model: str) -> None:
         raise SetupError(f"Pulling {model} failed: {data['error']}")
 
 
-def _wait_for_runtime(base_url: str) -> bool:
-    deadline = time.monotonic() + _RUNTIME_WAIT_SECONDS
+def _wait_for_runtime(
+    base_url: str,
+    timeout: float = _RUNTIME_WAIT_SECONDS,
+    *,
+    cancel: CancellationToken | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> bool:
+    deadline = time.monotonic() + timeout
+    announced = False
     while time.monotonic() < deadline:
         if _tags(base_url) is not None:
             return True
-        time.sleep(2)
+        if cancel is not None and cancel.cancelled:
+            raise OperationCancelled()
+        if progress is not None and not announced:
+            progress("Waiting for the local runtime to start…")
+            announced = True
+        time.sleep(0.5)
     return False
+
+
+def _tesseract_candidates() -> tuple[str, ...]:
+    roots = (
+        os.environ.get("PROGRAMW6432"),
+        os.environ.get("PROGRAMFILES"),
+        os.environ.get("PROGRAMFILES(X86)"),
+    )
+    directories = [
+        os.path.join(root, "Tesseract-OCR") for root in roots if root
+    ]
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        directories.append(os.path.join(local, "Programs", "Tesseract-OCR"))
+    return tuple(dict.fromkeys(directories))
 
 
 def _refresh_tesseract_path() -> None:
     """Make a freshly installed Tesseract visible without restarting the app."""
 
-    for directory in _TESSERACT_DIRS:
+    for directory in _tesseract_candidates():
         if Path(directory, "tesseract.exe").is_file():
             current = os.environ.get("PATH", "")
             if directory not in current.split(os.pathsep):
                 os.environ["PATH"] = directory + os.pathsep + current
             return
+
+
+def _manual_ollama_command() -> str:
+    if sys.platform == "darwin":
+        return "brew install ollama"
+    if os.name == "nt":
+        return "Install Ollama from https://ollama.com/download/windows"
+    return "curl -fsSL https://ollama.com/install.sh | sh"
 
 
 def _manual_ocr_command() -> str:
@@ -175,12 +212,35 @@ class LocalSetup:
         self.llm_model = llm_model
         self.embedding_model = embedding_model
 
-    def plan(self) -> list[SetupStep]:
+    def plan(self, *, wait_seconds: float = 0.0) -> list[SetupStep]:
+        """Return the steps needed to reach a fully ready machine.
+
+        ``wait_seconds`` only matters at startup: OpenCoeus spawns its own
+        runtime a moment after the window appears, so an immediate probe would
+        wrongly report the installed-but-starting runtime as missing.
+        """
+
         steps: list[SetupStep] = []
         tags = _tags(self.base_url)
+        if (
+            tags is None
+            and wait_seconds > 0
+            and _ollama_binary() is not None
+            and _wait_for_runtime(self.base_url, timeout=wait_seconds)
+        ):
+            tags = _tags(self.base_url)
 
         if tags is None:
-            if _winget_available() and _ollama_binary() is None:
+            if _ollama_binary() is not None:
+                steps.append(
+                    SetupStep(
+                        "ollama-start",
+                        "Start Ollama",
+                        "Ollama is installed but not running.",
+                        manual="ollama serve",
+                    )
+                )
+            elif _winget_available():
                 steps.append(
                     SetupStep(
                         "ollama",
@@ -193,13 +253,12 @@ class LocalSetup:
             else:
                 steps.append(
                     SetupStep(
-                        "ollama-start",
-                        "Start Ollama",
-                        "Ollama is installed but not running.",
-                        manual="ollama serve",
+                        "ollama",
+                        "Install Ollama",
+                        "Install the local runtime, then run setup again.",
+                        manual=_manual_ollama_command(),
                     )
                 )
-                return steps
         else:
             if not _has_model(tags, self.embedding_model):
                 steps.append(self._pull_step("embeddings", self.embedding_model))
@@ -212,7 +271,7 @@ class LocalSetup:
                     SetupStep(
                         "ocr",
                         "Install Tesseract",
-                        "Adds OCR for scanned images (winget).",
+                        "Adds OCR for scanned images (~100 MB, winget).",
                     )
                 )
             else:
@@ -242,14 +301,26 @@ class LocalSetup:
             model=model,
         )
 
-    def run(self, steps: Sequence[SetupStep], progress: Callable[[str], None]) -> None:
+    def run(
+        self,
+        steps: Sequence[SetupStep],
+        progress: Callable[[str], None],
+        *,
+        cancel: CancellationToken | None = None,
+    ) -> None:
+        # shortcut: a running winget or model pull cannot be interrupted mid-call;
+        # cancellation is honoured between steps and while waiting for the runtime.
         for step in steps:
+            if cancel is not None and cancel.cancelled:
+                raise OperationCancelled()
             progress(f"{step.label}…")
             if step.manual is not None:
                 raise SetupError(f"{step.detail} Run: {step.manual}")
             if step.key == "ollama":
                 _install(OLLAMA_PACKAGE)
-                if not _wait_for_runtime(self.base_url):
+                if not _wait_for_runtime(
+                    self.base_url, cancel=cancel, progress=progress
+                ):
                     raise SetupError(
                         "Ollama was installed but its server did not start. "
                         "Start the Ollama app, then run setup again."
@@ -262,6 +333,11 @@ class LocalSetup:
                 _install(TESSERACT_PACKAGE)
                 _refresh_tesseract_path()
                 probe_tesseract.cache_clear()
+                if not probe_tesseract().available:
+                    raise SetupError(
+                        "Tesseract was installed but is not available yet. "
+                        "Restart OpenCoeus and run setup again."
+                    )
 
 
 __all__ = ["SetupError", "SetupStep", "LocalSetup"]

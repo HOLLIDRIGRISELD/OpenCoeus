@@ -44,14 +44,24 @@ def test_main_window_constructs_and_navigates_all_pages(qt_app, context: AppCont
         window.close()
 
 
-def test_main_window_schedules_setup_offer(qt_app, context, monkeypatch) -> None:
+def test_main_window_offers_setup_once_when_shown(qt_app, context, monkeypatch) -> None:
     from app.ui.pages.settings import SettingsPage
 
     calls: list[bool] = []
     monkeypatch.setattr(SettingsPage, "offer_setup_on_start", lambda self: calls.append(True))
     window = MainWindow(context)
     try:
-        window._offer_setup()
+        qt_app.processEvents()
+        assert calls == []  # hidden windows must not prompt
+
+        window.show()
+        qt_app.processEvents()
+        qt_app.processEvents()
         assert calls == [True]
+
+        window.hide()
+        window.show()
+        qt_app.processEvents()
+        assert calls == [True]  # offered only once per launch
     finally:
         window.close()

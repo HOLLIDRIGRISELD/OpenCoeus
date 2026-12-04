@@ -90,8 +90,8 @@ itself may not be installed.
 - Unit tests for `LocalSetup.plan` with fake probes (all missing, partially missing,
   all ready) and for `run` ordering/failure reporting, using a fake runner and a
   local HTTP stub for `/api/pull`. No real installs in tests.
-- A widget test that the settings page exposes the button only when the plan is
-  non-empty (no dialogs opened in tests).
+- A widget test that the settings page always shows the button and offers setup
+  once per launch (no dialogs opened in tests).
 
 ## Risks and open calls
 
