@@ -60,8 +60,8 @@ Keyboard: `Ctrl+1` … `Ctrl+8` switch pages, `Ctrl+R` refreshes, `Ctrl+F` jumps
 
 - Python **3.11+** (tested with 3.14)
 - A desktop environment for the GUI (the CLI works headlessly)
-- Required: an Ollama-compatible local runtime with a language and embedding model (`ollama pull qwen2.5:3b-instruct && ollama pull nomic-embed-text`).
-- Optional: `sentence-transformers` + PyTorch for an in-process embedding backend; Tesseract for image OCR (without it, images are indexed by metadata only)
+- Required: an Ollama-compatible local runtime with a language and embedding model, plus Tesseract for OCR. On Windows the app offers to install Ollama/Tesseract and pull the configured models on first launch; on macOS/Linux install them with your package manager and run `ollama pull qwen2.5:3b-instruct && ollama pull nomic-embed-text`.
+- Optional: `sentence-transformers` + PyTorch for an in-process embedding backend; without Tesseract, images are indexed by metadata only
 
 ### Install
 
@@ -87,6 +87,8 @@ python main.py
 # or, after installation:
 opencoeus-gui
 ```
+
+On first launch the app checks local capabilities and offers to install whatever is missing; the same action is always available in **Settings → Capabilities → Set up missing tools**.
 
 ### Try the demo library
 
