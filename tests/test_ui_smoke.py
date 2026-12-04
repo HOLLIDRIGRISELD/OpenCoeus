@@ -42,3 +42,16 @@ def test_main_window_constructs_and_navigates_all_pages(qt_app, context: AppCont
         assert window.statusBar() is not None
     finally:
         window.close()
+
+
+def test_main_window_schedules_setup_offer(qt_app, context, monkeypatch) -> None:
+    from app.ui.pages.settings import SettingsPage
+
+    calls: list[bool] = []
+    monkeypatch.setattr(SettingsPage, "offer_setup_on_start", lambda self: calls.append(True))
+    window = MainWindow(context)
+    try:
+        window._offer_setup()
+        assert calls == [True]
+    finally:
+        window.close()

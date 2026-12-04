@@ -14,14 +14,16 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QSpinBox,
     QWidget,
 )
 
+from app.services.setup import LocalSetup, SetupStep
 from app.ui.base import BasePage
-from app.ui.theme import AMBER, GREEN, RED
+from app.ui.theme import AMBER, FAINT, GREEN, RED
 from app.ui.widgets import (
     Card,
     LineEdit,
@@ -44,6 +46,7 @@ class SettingsPage(BasePage):
 
     def __init__(self, context) -> None:  # type: ignore[no-untyped-def]
         super().__init__(context)
+        self._setup_offered = False
         self._build()
         self.refresh()
 
@@ -226,6 +229,9 @@ class SettingsPage(BasePage):
         self.probe_button = QPushButton("Probe models")
         self.probe_button.clicked.connect(self._probe)
         row.addWidget(self.probe_button)
+        self.setup_button = QPushButton("Set up missing tools")
+        self.setup_button.clicked.connect(self._setup_local_ai)
+        row.addWidget(self.setup_button)
         row.addStretch(1)
         card.add_layout(row)
         self.probe_progress = QProgressBar()
@@ -369,6 +375,82 @@ class SettingsPage(BasePage):
             self.message.emit(f"Capability probe failed: {error}")
 
         self.run_task(work, label="Capability probe", on_done=done, on_failed=failed)
+
+    def offer_setup_on_start(self) -> None:
+        if self._setup_offered:
+            return
+        self._setup_offered = True
+        self._setup_local_ai()
+
+    def _local_setup(self) -> LocalSetup:
+        return LocalSetup(
+            base_url=self.ctx.settings.llm_base_url,
+            llm_model=self.ctx.settings.llm_model,
+            embedding_model=self.ctx.settings.embedding_model,
+        )
+
+    def _setup_local_ai(self) -> None:
+        self.setup_button.setEnabled(False)
+        self._feedback("Checking missing capabilities…", FAINT)
+
+        def check(_progress, _cancel):  # type: ignore[no-untyped-def]
+            return self._local_setup().plan()
+
+        def confirmed(steps: object) -> None:
+            self.setup_button.setEnabled(True)
+            plan = list(steps)  # type: ignore[arg-type]
+            if not plan:
+                self._feedback("All local capabilities are ready.", GREEN)
+                return
+            body = "\n".join(
+                f"• {step.label} — {step.detail}"
+                + (f"\n  Run: {step.manual}" if step.manual else "")
+                for step in plan
+            )
+            answer = QMessageBox.question(
+                self,
+                "Set up local AI",
+                f"OpenCoeus will perform these actions:\n\n{body}\n\nContinue?",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self._feedback("Setup skipped. Use “Set up missing tools” when ready.", AMBER)
+                return
+            self._run_setup(plan)
+
+        def failed(error: str) -> None:
+            self.setup_button.setEnabled(True)
+            self._feedback(f"Could not check capabilities: {error}", RED)
+
+        self.run_task(check, label="Capability check", on_done=confirmed, on_failed=failed)
+
+    def _run_setup(self, plan: list[SetupStep]) -> None:
+        self.setup_button.setEnabled(False)
+
+        def work(progress, _cancel):  # type: ignore[no-untyped-def]
+            self._local_setup().run(plan, progress)
+
+        def done(_result: object) -> None:
+            self.setup_button.setEnabled(True)
+            try:
+                self.ctx.apply_settings({})
+            except Exception as exc:
+                self._feedback(f"Setup finished but models could not be reloaded: {exc}", RED)
+                return
+            self._probe()
+            self._feedback("Local AI setup finished.", GREEN)
+            self.message.emit("Local AI setup finished.")
+
+        def failed(error: str) -> None:
+            self.setup_button.setEnabled(True)
+            self._feedback(f"Setup failed: {error}", RED)
+
+        self.run_task(
+            work,
+            label="Local AI setup",
+            on_done=done,
+            on_failed=failed,
+            on_progress=lambda text: self._feedback(str(text), FAINT),
+        )
 
     def _feedback(self, text: str, colour: str) -> None:
         self.feedback.setText(text)

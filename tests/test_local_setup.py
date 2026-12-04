@@ -101,3 +101,33 @@ def test_run_stops_at_manual_step() -> None:
     )
     with pytest.raises(SetupError, match="ollama serve"):
         _setup().run([step], lambda _text: None)
+
+
+@pytest.fixture(scope="module")
+def qt_app():
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+def test_settings_page_has_setup_button(qt_app, context) -> None:
+    from app.ui.pages.settings import SettingsPage
+
+    page = SettingsPage(context)
+    try:
+        assert page.setup_button.text() == "Set up missing tools"
+    finally:
+        page.close()
+
+
+def test_offer_setup_on_start_runs_once(qt_app, context, monkeypatch) -> None:
+    from app.ui.pages.settings import SettingsPage
+
+    page = SettingsPage(context)
+    try:
+        calls: list[bool] = []
+        monkeypatch.setattr(page, "_setup_local_ai", lambda: calls.append(True))
+        page.offer_setup_on_start()
+        page.offer_setup_on_start()
+        assert calls == [True]
+    finally:
+        page.close()

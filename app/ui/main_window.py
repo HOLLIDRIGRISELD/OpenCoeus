@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QThreadPool
+from PySide6.QtCore import Qt, QThreadPool, QTimer
 from PySide6.QtGui import (
     QCloseEvent,
     QKeySequence,
@@ -66,6 +66,17 @@ class MainWindow(QMainWindow):
         self._build()
         self._connect()
         self.navigate("dashboard", force=True)
+        QTimer.singleShot(0, self._offer_setup_if_visible)
+
+    def _offer_setup_if_visible(self) -> None:
+        if self.isVisible():
+            self._offer_setup()
+
+    def _offer_setup(self) -> None:
+        settings_page = self.pages.get("settings")
+        offer = getattr(settings_page, "offer_setup_on_start", None)
+        if callable(offer):
+            offer()
 
     def _size_for_screen(self) -> None:
         """Start at a sensible size for the actual display.
