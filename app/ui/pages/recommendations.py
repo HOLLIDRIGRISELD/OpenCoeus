@@ -61,17 +61,24 @@ class RecommendationsPage(BasePage):
         self._last_detail_id: int | None = -1
         self._partial_suggestions = False
         self._total_suggestions = 0
+        self._undo_stack: list[tuple[str, list[int]]] = []
         self._build()
         self.refresh()
 
     def _build(self) -> None:
         layout = scrollable_page(self)
 
+        self.undo_button = QPushButton("Undo last review")
+        self.undo_button.setEnabled(False)
+        self.undo_button.setToolTip(
+            "Return the files touched by the last accept, reject or edit to the review queue."
+        )
+        self.undo_button.clicked.connect(self._undo_last)
         self.accept_all_button = QPushButton("Accept all")
         self.accept_all_button.clicked.connect(self._accept_all)
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(self.refresh)
-        top = add_actions(layout, self.accept_all_button, refresh)
+        top = add_actions(layout, self.undo_button, self.accept_all_button, refresh)
         top.insertWidget(
             0,
             muted_label(
@@ -107,6 +114,9 @@ class RecommendationsPage(BasePage):
         self.suggestion_table = make_table(
             ["Original file", "Proposed name", "Category", "Conf.", "Status"],
             stretch=1,
+            sortable=True,
+            state_key="recommendations.suggestions",
+            default_sort=(3, Qt.SortOrder.DescendingOrder),
         )
         self.suggestion_table.itemSelectionChanged.connect(self._selection_changed)
         body.addWidget(self.suggestion_table, 1)
@@ -267,6 +277,7 @@ class RecommendationsPage(BasePage):
             return
         self._suggestions = {item.file_id: item for item in suggestions}
         self.empty_state.setVisible(not suggestions)
+        self.suggestion_table.begin_populate()
         self.suggestion_table.setRowCount(0)
         for row, suggestion in enumerate(suggestions):
             self.suggestion_table.insertRow(row)
@@ -279,8 +290,10 @@ class RecommendationsPage(BasePage):
                 3,
                 format_percent(suggestion.confidence),
                 color=confidence_color(suggestion.confidence),
+                sort_key=suggestion.confidence or 0,
             )
             set_cell(self.suggestion_table, row, 4, suggestion.status.replace("_", " "))
+        self.suggestion_table.end_populate()
 
         self._partial_suggestions = total > len(suggestions)
         self._total_suggestions = total
@@ -554,6 +567,8 @@ class RecommendationsPage(BasePage):
         if not self._apply_edits():
             return
         file_id = self._current_id
+        if file_id is not None:
+            self._remember("edits", [file_id])
         self.refresh()
         if file_id is not None:
             self._select_row(file_id)
@@ -570,6 +585,7 @@ class RecommendationsPage(BasePage):
         except Exception as exc:
             self.message.emit(f"Could not accept the recommendation: {exc}")
             return
+        self._remember("accept", [file_id])
         self.message.emit("Recommendation accepted; it is ready for the planner.")
         self.refresh()
         self._select_next()
@@ -608,6 +624,7 @@ class RecommendationsPage(BasePage):
         except Exception as exc:
             self.message.emit(f"Could not reject the recommendation: {exc}")
             return
+        self._remember("reject", [self._current_id])
         self.message.emit("Recommendation rejected; the file stays where it is.")
         self.refresh()
         self._select_next()
@@ -656,8 +673,40 @@ class RecommendationsPage(BasePage):
         except Exception as exc:
             self.message.emit(f"Could not accept the recommendations: {exc}")
             return
+        self._remember("accept", [suggestion.file_id for suggestion in suggestions])
         suffix = " (partial: only loaded suggestions)" if self._partial_suggestions else ""
         self.message.emit(f"{count} recommendation(s) accepted for planning{suffix}.")
+        self.refresh()
+        self.library_changed.emit()
+
+    def _remember(self, action: str, file_ids: list[int]) -> None:
+        self._undo_stack.append((action, file_ids))
+        del self._undo_stack[:-20]
+        count = sum(len(ids) for _action, ids in self._undo_stack)
+        self.undo_button.setEnabled(True)
+        self.undo_button.setText(f"Undo last review ({count} file(s))")
+
+    def _undo_last(self) -> None:
+        if not self._undo_stack:
+            return
+        action, file_ids = self._undo_stack.pop()
+        failures = 0
+        for file_id in file_ids:
+            try:
+                self.ctx.recommendations.reset(file_id)
+            except Exception:
+                failures += 1
+        if failures:
+            self.message.emit(
+                f"Undo of {action} skipped {failures} file(s); the rest returned to review."
+            )
+        else:
+            self.message.emit(f"Undo of {action}: file(s) returned to the review queue.")
+        count = sum(len(ids) for _action, ids in self._undo_stack)
+        self.undo_button.setEnabled(bool(self._undo_stack))
+        self.undo_button.setText(
+            f"Undo last review ({count} file(s))" if self._undo_stack else "Undo last review"
+        )
         self.refresh()
         self.library_changed.emit()
 
@@ -675,10 +724,10 @@ class RecommendationsPage(BasePage):
         if path is None:
             return
         if not path.exists():
-            QMessageBox.warning(self, "File missing", f"{path} no longer exists.")
+            self.message.emit(f"File missing: {path} no longer exists.")
             return
         if not open_file(path):
-            QMessageBox.information(self, "Could not open", f"No application opened {path}.")
+            self.message.emit(f"No application opened {path}.")
 
     def _reveal_file(self) -> None:
         path = self._detail_path()

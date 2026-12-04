@@ -9,13 +9,13 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
     QHBoxLayout,
-    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
 )
 
 from app.ui.base import BasePage
+from app.ui.theme import RED
 from app.ui.widgets import (
     Card,
     FlowLayout,
@@ -34,6 +34,7 @@ class ScannerPage(BasePage):
         super().__init__(context)
         self._scan_task = None
         self._analyse_task = None
+        self._analyse_after_scan = False
         self._build()
 
     def _build(self) -> None:
@@ -43,6 +44,7 @@ class ScannerPage(BasePage):
         path_row = QHBoxLayout()
         self.path_edit = LineEdit()
         self.path_edit.setPlaceholderText("/home/you/Documents or C:\\Users\\you\\Documents")
+        self.path_edit.setAccessibleName("Folder to scan")
         self.path_edit.returnPressed.connect(self.start_scan)
         path_row.addWidget(self.path_edit, 1)
         browse = QPushButton("Browse…")
@@ -66,10 +68,14 @@ class ScannerPage(BasePage):
         self.scan_button = QPushButton("Start scan")
         self.scan_button.setProperty("primary", True)
         self.scan_button.clicked.connect(self.start_scan)
+        self.scan_analyse_button = QPushButton("Scan and analyse")
+        self.scan_analyse_button.setToolTip("Scan the folder, then analyse pending files automatically.")
+        self.scan_analyse_button.clicked.connect(self.start_scan_and_analyse)
         self.scan_cancel = QPushButton("Cancel")
         self.scan_cancel.setEnabled(False)
         self.scan_cancel.clicked.connect(lambda: self._scan_task and self._scan_task.cancel())
         buttons.addWidget(self.scan_button)
+        buttons.addWidget(self.scan_analyse_button)
         buttons.addWidget(self.scan_cancel)
         buttons.addStretch(1)
         scan_card.add_layout(buttons)
@@ -78,8 +84,10 @@ class ScannerPage(BasePage):
         self.scan_progress.setRange(0, 100)
         self.scan_progress.setValue(0)
         self.scan_progress.setFixedHeight(8)
+        self.scan_progress.setAccessibleName("Scan progress")
         scan_card.add(self.scan_progress)
         self.scan_status = muted_label("Idle. The root of the most recent scan is used for folder recommendations.")
+        self.scan_status.setAccessibleName("Scan status")
         scan_card.add(self.scan_status)
         layout.addWidget(scan_card)
 
@@ -118,6 +126,7 @@ class ScannerPage(BasePage):
         self.analyse_progress.setRange(0, 100)
         self.analyse_progress.setValue(0)
         self.analyse_progress.setFixedHeight(8)
+        self.analyse_progress.setAccessibleName("Analysis progress")
         analyse_card.add(self.analyse_progress)
         self.analyse_status = muted_label("Waiting for a scan.")
         analyse_card.add(self.analyse_status)
@@ -166,6 +175,7 @@ class ScannerPage(BasePage):
 
     def _set_scan_busy(self, busy: bool) -> None:
         self.scan_button.setEnabled(not busy)
+        self.scan_analyse_button.setEnabled(not busy)
         self.scan_cancel.setEnabled(busy)
         self.path_edit.setEnabled(not busy)
         if not busy:
@@ -178,18 +188,27 @@ class ScannerPage(BasePage):
             self.analyse_progress.setRange(0, 100)
 
     def start_scan(self) -> None:
+        self._analyse_after_scan = False
+        self._start_scan()
+
+    def start_scan_and_analyse(self) -> None:
+        self._analyse_after_scan = True
+        self._start_scan()
+
+    def _start_scan(self) -> None:
         if self._scan_task is not None and self._scan_task in self._tasks:
             return
         raw = self.path_edit.text().strip()
         if not raw:
-            QMessageBox.warning(self, "Choose a folder", "Pick a folder to scan first.")
+            self._scan_problem("Pick a folder to scan first.")
             return
         root = Path(raw).expanduser()
         if not root.is_dir():
-            QMessageBox.warning(self, "Folder not found", f"{root} is not a readable folder.")
+            self._scan_problem(f"{root} is not a readable folder.")
             return
 
         self._set_scan_busy(True)
+        self.scan_status.setStyleSheet("")
         self.scan_progress.setRange(0, 0)
         self._log(f"Scanning {root} …")
         recursive = self.recursive_check.isChecked()
@@ -223,21 +242,34 @@ class ScannerPage(BasePage):
         self.scan_status.setText(summary)
         self._log(summary)
         self._log(f"Organisation root is now {self.ctx.organisation.organisation_root()}")
-        self._log("Next: run the analysis pipeline.")
-        self.analyse_status.setText("Ready to analyse the files discovered by the scan.")
         self.refresh()
         self.library_changed.emit()
+        if self._analyse_after_scan:
+            self._analyse_after_scan = False
+            self._log("Next: analysing pending files…")
+            self.start_analysis()
+        else:
+            self._log("Next: run the analysis pipeline, then review suggestions.")
+            self.analyse_status.setText("Ready to analyse the files discovered by the scan.")
+
+    def _scan_problem(self, message: str) -> None:
+        self.scan_status.setText(message)
+        self.scan_status.setStyleSheet(f"color: {RED};")
+        self.path_edit.setFocus()
+        self.message.emit(message)
 
     def _scan_failed(self, error: str) -> None:
         self._scan_task = None
+        self._analyse_after_scan = False
         self._set_scan_busy(False)
+        self._scan_problem(f"Scan failed: {error}")
         self._log(f"Scan failed: {error}")
-        QMessageBox.critical(self, "Scan failed", error)
 
     def start_analysis(self) -> None:
         if self._analyse_task is not None and self._analyse_task in self._tasks:
             return
         self._set_analyse_busy(True)
+        self.analyse_status.setStyleSheet("")
         self.analyse_progress.setRange(0, 0)
         self._log("Starting analysis …")
         force = self.force_check.isChecked()
@@ -279,12 +311,15 @@ class ScannerPage(BasePage):
     def _analysis_failed(self, error: str) -> None:
         self._analyse_task = None
         self._set_analyse_busy(False)
+        self.analyse_status.setText(f"Analysis failed: {error}")
+        self.analyse_status.setStyleSheet(f"color: {RED};")
         self._log(f"Analysis failed: {error}")
-        QMessageBox.critical(self, "Analysis failed", error)
+        self.message.emit(f"Analysis failed: {error}")
 
     def _on_cancelled(self, label: str) -> None:
         if label == "Scan":
             self._scan_task = None
+            self._analyse_after_scan = False
             self._set_scan_busy(False)
             self.scan_progress.setRange(0, 100)
             self.scan_status.setText("Scan cancelled; discovered files were kept.")

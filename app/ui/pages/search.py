@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSpinBox,
     QSplitter,
@@ -71,11 +70,14 @@ class SearchPage(BasePage):
         query_row = QHBoxLayout()
         self.query_edit = QLineEdit()
         self.query_edit.setPlaceholderText('e.g. "invoice from March" or "lecture notes graph theory"')
+        self.query_edit.setAccessibleName("Search query")
         self.query_edit.returnPressed.connect(self.start_search)
         query_row.addWidget(self.query_edit, 1)
 
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(list(MODE_LABELS))
+        self.mode_combo.setAccessibleName("Search mode")
+        self.mode_combo.setToolTip("Hybrid combines keyword and semantic matches (recommended).")
         query_row.addWidget(self.mode_combo)
 
         self.limit_spin = QSpinBox()
@@ -121,11 +123,14 @@ class SearchPage(BasePage):
         )
         self.results_table.itemSelectionChanged.connect(self._selection_changed)
         self.results_table.doubleClicked.connect(lambda _index: self._open_selected())
+        self.results_table.activated.connect(lambda _index: self._open_selected())
+        self.results_table.setAccessibleName("Search results")
         results_card.add(self.results_table)
         splitter.addWidget(results_card)
 
         detail_card = Card("Why this result")
         self.detail_browser = QTextBrowser()
+        self.detail_browser.setAccessibleName("Search result details")
         self.detail_browser.setHtml(
             f"<p style='color:{MUTED}'>Select a result to see its path, category and "
             "matching passage.</p>"
@@ -293,10 +298,10 @@ class SearchPage(BasePage):
         if path is None:
             return
         if not path.exists():
-            QMessageBox.warning(self, "File missing", f"{path} no longer exists.")
+            self.message.emit(f"File missing: {path} no longer exists.")
             return
         if not open_file(path):
-            QMessageBox.information(self, "Could not open", f"No application opened {path}.")
+            self.message.emit(f"No application opened {path}.")
 
     def _reveal_selected(self) -> None:
         path = self._selected_path()

@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSplitter,
     QTextBrowser,
@@ -111,6 +110,8 @@ class FilesPage(BasePage):
         )
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.doubleClicked.connect(lambda _index: self._open_selected())
+        self.table.activated.connect(lambda _index: self._open_selected())
+        self.table.setAccessibleName("Library files")
         table_card.add(self.table)
         self.empty_state = EmptyState(
             "No files yet", "Open Scan & analyse to register a folder."
@@ -342,10 +343,10 @@ class FilesPage(BasePage):
         if path is None:
             return
         if not path.exists():
-            QMessageBox.warning(self, "File missing", f"{path} no longer exists on disk.")
+            self.message.emit(f"File missing: {path} no longer exists on disk.")
             return
         if not open_file(path):
-            QMessageBox.information(self, "Could not open", f"No application opened {path}.")
+            self.message.emit(f"No application opened {path}.")
 
     def _reveal_selected(self) -> None:
         path = self._path_for_selected()
@@ -392,7 +393,6 @@ class FilesPage(BasePage):
         self.analyse_button.setText("Analyse")
         self.analyse_button.setEnabled(self._current_id is not None)
         self.message.emit(f"Analysis failed: {error}")
-        QMessageBox.critical(self, "Analysis failed", error)
 
     def _analysis_cancelled(self) -> None:
         self._analysing = False

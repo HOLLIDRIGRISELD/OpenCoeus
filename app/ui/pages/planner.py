@@ -149,6 +149,9 @@ class PlannerPage(BasePage):
         self.plans_table = make_table(
             ["ID", "Status", "Items", "Root", "Created"],
             stretch=3,
+            sortable=True,
+            state_key="planner.plans",
+            default_sort=(0, Qt.SortOrder.DescendingOrder),
         )
         self.plans_table.itemSelectionChanged.connect(self._plan_selected)
         plans_card.add(self.plans_table)
@@ -163,6 +166,9 @@ class PlannerPage(BasePage):
         self.plan_items_table = make_table(
             ["File", "Action", "Destination", "Confidence", "Item status"],
             stretch=2,
+            sortable=True,
+            state_key="planner.items",
+            default_sort=(3, Qt.SortOrder.DescendingOrder),
         )
         detail_card.add(self.plan_items_table)
 
@@ -307,12 +313,26 @@ class PlannerPage(BasePage):
         except Exception as exc:
             self.message.emit(f"Could not load plans: {exc}")
             return
+        self.plans_table.begin_populate()
         self.plans_table.setRowCount(0)
         for row, plan in enumerate(plans):
             self.plans_table.insertRow(row)
-            set_cell(self.plans_table, row, 0, str(plan["id"]), data=int(plan["id"]))
+            set_cell(
+                self.plans_table,
+                row,
+                0,
+                str(plan["id"]),
+                data=int(plan["id"]),
+                sort_key=int(plan["id"]),
+            )
             set_cell(self.plans_table, row, 1, str(plan["status"]).replace("_", " "))
-            set_cell(self.plans_table, row, 2, str(plan["item_count"]))
+            set_cell(
+                self.plans_table,
+                row,
+                2,
+                str(plan["item_count"]),
+                sort_key=int(plan["item_count"] or 0),
+            )
             set_cell(
                 self.plans_table,
                 row,
@@ -320,7 +340,15 @@ class PlannerPage(BasePage):
                 str(plan["root_path"]),
                 tooltip=str(plan["root_path"]),
             )
-            set_cell(self.plans_table, row, 4, format_datetime(plan.get("created_at")))
+            stamp = plan.get("created_at")
+            set_cell(
+                self.plans_table,
+                row,
+                4,
+                format_datetime(stamp),
+                sort_key=stamp.timestamp() if hasattr(stamp, "timestamp") else 0,
+            )
+        self.plans_table.end_populate()
 
         if self._current_plan_id is not None:
             for row in range(self.plans_table.rowCount()):
@@ -380,6 +408,7 @@ class PlannerPage(BasePage):
             f"{summary.conflicts} blocked</span> · "
             f"<span style='color:{MUTED}'>{html.escape(str(plan['root_path']))}</span>"
         )
+        self.plan_items_table.begin_populate()
         self.plan_items_table.setRowCount(0)
         for row, item in enumerate(items):
             self.plan_items_table.insertRow(row)
@@ -398,6 +427,7 @@ class PlannerPage(BasePage):
                 3,
                 format_percent(item.confidence),
                 color=confidence_color(item.confidence),
+                sort_key=item.confidence or 0,
             )
             if item.conflict:
                 set_cell(self.plan_items_table, row, 4, item.conflict, color=RED)
@@ -409,6 +439,7 @@ class PlannerPage(BasePage):
                     item.status,
                     color=GREEN if item.status == "completed" else MUTED,
                 )
+        self.plan_items_table.end_populate()
         self._set_plan_buttons(status)
 
     def _set_plan_buttons(self, status: str | None) -> None:
@@ -436,7 +467,7 @@ class PlannerPage(BasePage):
             plan_id = self.ctx.organisation.create_plan(limit=self.preview_limit.value())
         except Exception as exc:
             self.message.emit(f"Could not save the plan: {exc}")
-            QMessageBox.warning(self, "Nothing to plan", str(exc))
+            self.preview_note.setText(f"Could not save the plan: {exc}")
             return
         self._current_plan_id = plan_id
         self.message.emit(f"Draft plan #{plan_id} saved. Review it, then approve.")
@@ -476,7 +507,9 @@ class PlannerPage(BasePage):
             summary = self.ctx.organisation.revalidate(plan_id)
         except Exception as exc:
             self.message.emit(f"Could not revalidate plan {plan_id}: {exc}")
-            QMessageBox.warning(self, "Revalidation failed", str(exc))
+            self.report_browser.setHtml(
+                f"<p style='color:{RED}'>Revalidation failed: {html.escape(str(exc))}</p>"
+            )
             return
         self.message.emit(
             f"Plan #{plan_id} is a draft again: {summary.total} action(s), "
@@ -496,7 +529,9 @@ class PlannerPage(BasePage):
             summary = self.ctx.organisation.summary(plan_id)
         except Exception as exc:
             self.message.emit(f"Could not load plan {plan_id}: {exc}")
-            QMessageBox.warning(self, "Could not execute plan", str(exc))
+            self.report_browser.setHtml(
+                f"<p style='color:{RED}'>Could not execute plan: {html.escape(str(exc))}</p>"
+            )
             return
         answer = QMessageBox.warning(
             self,
@@ -603,7 +638,7 @@ class PlannerPage(BasePage):
         self.report_browser.setHtml(
             f"<p style='color:{RED}'>Execution failed: {html.escape(error)}</p>"
         )
-        QMessageBox.critical(self, "Plan execution failed", error)
+        self.message.emit(f"Plan execution failed: {error}")
         self.library_changed.emit()
 
     def _execute_cancelled(self) -> None:

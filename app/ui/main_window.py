@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.core.constants import APP_NAME
+from app.core.constants import APP_NAME, APP_VERSION
 from app.services.context import AppContext
 from app.ui.pages import (
     DashboardPage,
@@ -156,11 +156,20 @@ class MainWindow(QMainWindow):
         root.addWidget(content, 1)
 
         self.setStatusBar(QStatusBar())
+        self._busy_label = QLabel("")
+        self._busy_label.setAccessibleName("Background task status")
+        self._busy_label.setProperty("role", "hint")
+        self.statusBar().addPermanentWidget(self._busy_label)
+        version = QLabel(f"v{APP_VERSION}")
+        version.setProperty("role", "hint")
+        version.setAccessibleName("Application version")
+        self.statusBar().addPermanentWidget(version)
         self.statusBar().showMessage("Ready. All processing stays on this machine.")
 
     def _build_sidebar(self) -> QWidget:
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
+        sidebar.setAccessibleName("Main navigation")
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(16, 20, 16, 16)
         layout.setSpacing(6)
@@ -189,6 +198,7 @@ class MainWindow(QMainWindow):
             button = QPushButton(label)
             button.setProperty("nav", True)
             button.setCheckable(True)
+            button.setAccessibleName(f"{label} page")
             button.setToolTip(f"{label} (Ctrl+{index})")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _checked=False, target=key: self.navigate(target))
@@ -224,6 +234,8 @@ class MainWindow(QMainWindow):
         for page in self.pages.values():
             if hasattr(page, "message"):
                 page.message.connect(self._show_message)
+            if hasattr(page, "busy"):
+                page.busy.connect(self._on_busy)
             if hasattr(page, "navigate"):
                 page.navigate.connect(self.navigate)
             if hasattr(page, "library_changed"):
@@ -292,7 +304,18 @@ class MainWindow(QMainWindow):
         )
 
     def _show_message(self, message: str) -> None:
-        self.statusBar().showMessage(message)
+        self.statusBar().showMessage(message, 0)
+
+    def _on_busy(self, running: bool, label: str) -> None:
+        if running:
+            self._busy_label.setText(f"Working: {label}…")
+            self.statusBar().showMessage(f"Working: {label}…", 0)
+        else:
+            # Only clear when no page has active tasks.
+            if not any(p.has_running_tasks() for p in self.pages.values()):
+                self._busy_label.setText("")
+                if self.statusBar().currentMessage().startswith("Working:"):
+                    self.statusBar().showMessage("Ready.", 3000)
 
     def cancel_tasks(self) -> None:
         for page in self.pages.values():
@@ -322,7 +345,12 @@ class MainWindow(QMainWindow):
         self.setEnabled(True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if any(p.has_running_tasks() for p in self.pages.values()):
+            self.statusBar().showMessage("Stopping background tasks…", 0)
+            self._busy_label.setText("Stopping…")
+            QApplication.processEvents()
         self.cancel_tasks()
+        QThreadPool.globalInstance().waitForDone(5000)
         event.accept()
 
 

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QProgressBar,
     QPushButton,
 )
 
@@ -60,6 +61,12 @@ class HistoryPage(BasePage):
             ),
             1,
         )
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setAccessibleName("History task progress")
+        self.progress.setVisible(False)
+        layout.addWidget(self.progress)
 
         operations_card = Card("Operation history", subtitle="newest first")
         filter_row = QHBoxLayout()
@@ -79,6 +86,9 @@ class HistoryPage(BasePage):
         self.operation_table = make_table(
             ["#", "File", "Type", "Status", "Undoable", "When"],
             stretch=1,
+            sortable=True,
+            state_key="history.operations",
+            default_sort=(5, Qt.SortOrder.DescendingOrder),
         )
         self.operation_table.itemSelectionChanged.connect(self._selection_changed)
         operations_card.add(self.operation_table)
@@ -138,6 +148,7 @@ class HistoryPage(BasePage):
 
     def _set_busy(self, busy: bool) -> None:
         blocked = busy or self.has_running_tasks()
+        self.progress.setVisible(blocked)
         for button in (
             self.refresh_button,
             self.create_backup_button,
@@ -170,6 +181,7 @@ class HistoryPage(BasePage):
             return
         self._operations = {operation.id: operation for operation in operations}
         self.empty_state.setVisible(not operations)
+        self.operation_table.begin_populate()
         self.operation_table.setRowCount(0)
         for row, operation in enumerate(operations):
             self.operation_table.insertRow(row)
@@ -179,6 +191,7 @@ class HistoryPage(BasePage):
                 0,
                 str(operation.id),
                 data=operation.id,
+                sort_key=operation.id,
             )
             set_cell(self.operation_table, row, 1, operation.filename)
             set_cell(self.operation_table, row, 2, operation.operation_type.replace("_", " "))
@@ -202,12 +215,15 @@ class HistoryPage(BasePage):
                 "yes" if operation.undoable else "no",
                 color=GREEN if operation.undoable else None,
             )
+            stamp = operation.completed_at or operation.created_at
             set_cell(
                 self.operation_table,
                 row,
                 5,
-                format_datetime(operation.completed_at or operation.created_at),
+                format_datetime(stamp),
+                sort_key=stamp.timestamp() if hasattr(stamp, "timestamp") else 0,
             )
+        self.operation_table.end_populate()
         self.operation_hint.setText(
             f"{len(operations)} operation(s). Select an undoable row to restore the original file."
             if operations
@@ -285,8 +301,8 @@ class HistoryPage(BasePage):
     def _undo_failed(self, error: str) -> None:
         self._set_busy(False)
         self.message.emit(f"Undo failed: {error}")
-        QMessageBox.critical(self, "Undo failed", error)
         self.refresh()
+        self.operation_hint.setText(f"Undo failed: {error}")
 
     def _undo_cancelled(self) -> None:
         self._set_busy(False)
@@ -317,7 +333,8 @@ class HistoryPage(BasePage):
     def _restore_backup(self) -> None:
         raw = selected_data(self.backup_table)
         if raw is None:
-            QMessageBox.information(self, "Choose a backup", "Select a backup file first.")
+            self.message.emit("Select a backup file first.")
+            self.maintenance_output.setText("Select a backup file first.")
             return
         backup = Path(str(raw))
         answer = QMessageBox.warning(

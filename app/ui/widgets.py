@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QUrl
+from PySide6.QtCore import QPoint, QRect, QSettings, QSize, Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QResizeEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -261,18 +261,77 @@ class Badge(QLabel):
         self.setStyleSheet(status_badge_style(status))
 
 
+_STATE_STORE: QSettings | None = None
+
+
+def configure_ui_state(path: Path | str) -> None:
+    """Point table/window state at a file owned by the application.
+
+    Tests never call this, so they cannot write into the user's configuration.
+    """
+
+    global _STATE_STORE
+    _STATE_STORE = QSettings(str(path), QSettings.Format.IniFormat)
+
+
 class AdaptiveTable(QTableWidget):
     """A read-only table whose columns always stay inside its viewport.
 
     Content-sized columns grow with their text but are capped at an equal share
     of the viewport. Long values elide with a tooltip, so a larger font or a
     narrower window shrinks columns instead of producing a horizontal
-    scrollbar.
+    scrollbar. Sorting is opt-in per table and remembers the chosen column.
     """
 
     def __init__(self, rows: int, columns: int, parent: QWidget | None = None) -> None:
         super().__init__(rows, columns, parent)
         self._capping = False
+        self._state_key: str | None = None
+        self._sortable = False
+        self._restoring_sort = False
+
+    def configure_sorting(
+        self,
+        *,
+        state_key: str,
+        default_column: int = 0,
+        default_order: Qt.SortOrder = Qt.SortOrder.AscendingOrder,
+    ) -> None:
+        self._state_key = state_key
+        self._sortable = True
+        column, order = default_column, default_order
+        saved = _STATE_STORE.value(f"table/{state_key}/sort") if _STATE_STORE else None
+        if isinstance(saved, str):
+            try:
+                saved_column, saved_order = saved.split(":", 1)
+                column = int(saved_column)
+                order = Qt.SortOrder(int(saved_order))
+            except (ValueError, TypeError):
+                column, order = default_column, default_order
+        self._restoring_sort = True
+        self.setSortingEnabled(True)
+        self.sortByColumn(column, order)
+        self._restoring_sort = False
+        self.horizontalHeader().sortIndicatorChanged.connect(self._remember_sort)
+
+    def begin_populate(self) -> None:
+        """Disable live sorting while rows are inserted one by one."""
+
+        if self._sortable:
+            self.setSortingEnabled(False)
+
+    def end_populate(self) -> None:
+        if self._sortable:
+            header = self.horizontalHeader()
+            self.setSortingEnabled(True)
+            self.sortByColumn(header.sortIndicatorSection(), header.sortIndicatorOrder())
+
+    def _remember_sort(self, column: int, order: Qt.SortOrder) -> None:
+        if self._restoring_sort or self._state_key is None or _STATE_STORE is None:
+            return
+        _STATE_STORE.setValue(
+            f"table/{self._state_key}/sort", f"{column}:{order.value}"
+        )
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)
@@ -298,6 +357,9 @@ def make_table(
     headers: list[str],
     *,
     stretch: int | None = None,
+    sortable: bool = False,
+    state_key: str | None = None,
+    default_sort: tuple[int, Qt.SortOrder] | None = None,
 ) -> AdaptiveTable:
     """Build a read-only table with adaptive, non-overflowing columns.
 
@@ -309,6 +371,7 @@ def make_table(
 
     table = AdaptiveTable(0, len(headers))
     table.setHorizontalHeaderLabels(headers)
+    table.setAccessibleName("Table: " + ", ".join(headers))
     table.verticalHeader().setVisible(False)
     table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
     table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
@@ -329,7 +392,34 @@ def make_table(
         )
         header.setSectionResizeMode(column, mode)
     table.setMinimumHeight(120)
+    if sortable:
+        column, order = default_sort or (0, Qt.SortOrder.AscendingOrder)
+        table.configure_sorting(
+            state_key=state_key or "table-" + "-".join(headers),
+            default_column=column,
+            default_order=order,
+        )
     return table
+
+
+class _SortItem(QTableWidgetItem):
+    """Table item that sorts on an explicit key (numbers, dates) when given.
+
+    Display text such as ``82%`` or ``1.2 MB`` sorts incorrectly as a string;
+    the key keeps user-facing formatting without breaking the column order.
+    """
+
+    sort_key: object | None = None
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:
+        left = self.sort_key
+        right = getattr(other, "sort_key", None)
+        if left is None or right is None:
+            return super().__lt__(other)
+        try:
+            return left < right  # type: ignore[operator]
+        except TypeError:
+            return str(left) < str(right)
 
 
 def set_cell(
@@ -342,9 +432,12 @@ def set_cell(
     tooltip: str | None = None,
     data: object | None = None,
     bold: bool = False,
+    sort_key: object | None = None,
 ) -> QTableWidgetItem:
     display = "" if text is None else str(text)
-    item = QTableWidgetItem(display)
+    item = _SortItem(display)
+    if sort_key is not None:
+        item.sort_key = sort_key
     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
     if color:
         item.setForeground(QColor(color))
@@ -439,6 +532,7 @@ __all__ = [
     "AMBER",
     "AdaptiveTable",
     "Badge",
+    "configure_ui_state",
     "Card",
     "FAINT",
     "EmptyState",

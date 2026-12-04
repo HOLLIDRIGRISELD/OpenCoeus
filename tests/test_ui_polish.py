@@ -296,3 +296,77 @@ def test_empty_dashboard_explains_the_fresh_session(qt_app, context) -> None:
         assert "starts empty" in text or "fresh session" in text
     finally:
         page.deleteLater()
+
+
+def test_key_controls_expose_accessible_names(qt_app, context) -> None:
+    from app.ui.main_window import MainWindow
+
+    window = MainWindow(context)
+    try:
+        assert window.sidebar.accessibleName()
+        assert all(button.accessibleName() for button in window.nav_buttons.values())
+        tables = {
+            "dashboard": ["category_table", "operation_table"],
+            "files": ["table"],
+            "recommendations": ["suggestion_table"],
+            "planner": ["plans_table", "plan_items_table"],
+            "search": ["results_table"],
+            "history": ["operation_table", "backup_table"],
+            "settings": ["capability_table"],
+        }
+        for key, names in tables.items():
+            page = window.pages[key]
+            for name in names:
+                table = getattr(page, name)
+                assert table.accessibleName(), f"{key}.{name} has no accessible name"
+    finally:
+        window.close()
+
+
+def test_sortable_tables_are_enabled_for_review_and_history(qt_app, context) -> None:
+    from app.ui.main_window import MainWindow
+
+    window = MainWindow(context)
+    try:
+        for key, name in (
+            ("dashboard", "operation_table"),
+            ("recommendations", "suggestion_table"),
+            ("planner", "plans_table"),
+            ("history", "operation_table"),
+        ):
+            table = getattr(window.pages[key], name)
+            assert table.isSortingEnabled(), f"{key}.{name} is not sortable"
+    finally:
+        window.close()
+
+
+def test_review_undo_returns_an_accepted_file_to_pending(
+    qt_app, context, analysed_library
+) -> None:
+    from app.ui.pages.recommendations import RecommendationsPage
+
+    page = RecommendationsPage(context)
+    try:
+        file_id = next(iter(page._suggestions))
+        context.recommendations.accept(file_id)
+        assert context.files.get_record(file_id)["status"] == "analysed"
+
+        page._remember("accept", [file_id])
+        page._undo_last()
+
+        assert context.files.get_record(file_id)["status"] == "pending_review"
+        assert page.undo_button.isEnabled() is False
+    finally:
+        page.deleteLater()
+
+
+def test_onboarding_card_tracks_the_first_missing_step(qt_app, context) -> None:
+    from app.ui.pages.dashboard import DashboardPage
+
+    page = DashboardPage(context)
+    try:
+        assert page.onboarding_steps.text()
+        assert page._onboarding_target in {"scanner", "recommendations", "planner", "files"}
+        assert page.onboarding_button.isEnabled()
+    finally:
+        page.deleteLater()

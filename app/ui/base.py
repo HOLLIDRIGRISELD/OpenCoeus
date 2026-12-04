@@ -56,6 +56,7 @@ class BasePage(QWidget):
     """A page that owns a context and can run background tasks safely."""
 
     message = Signal(str)
+    busy = Signal(bool, str)
 
     def __init__(self, context: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -84,10 +85,15 @@ class BasePage(QWidget):
     ) -> Task:
         task = Task(fn, label=label)
         self._tasks.add(task)
+        self.busy.emit(True, label)
+
+        def _busy_off() -> None:
+            self.busy.emit(bool(self._tasks), label)
 
         def finish(result: object) -> None:
             self._tasks.discard(task)
             relay.deleteLater()
+            _busy_off()
             if on_done is not None:
                 on_done(result)
             else:
@@ -96,6 +102,7 @@ class BasePage(QWidget):
         def fail(error: str) -> None:
             self._tasks.discard(task)
             relay.deleteLater()
+            _busy_off()
             if on_failed is not None:
                 on_failed(error)
             else:
@@ -104,6 +111,7 @@ class BasePage(QWidget):
         def cancel() -> None:
             self._tasks.discard(task)
             relay.deleteLater()
+            _busy_off()
             if on_cancelled is not None:
                 on_cancelled()
             else:

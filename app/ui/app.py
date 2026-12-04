@@ -21,6 +21,7 @@ from app.intelligence.runtime import LocalRuntime
 from app.services.context import AppContext
 from app.ui.main_window import MainWindow
 from app.ui.theme import STYLESHEET
+from app.ui.widgets import configure_ui_state
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -46,6 +47,7 @@ def run(argv: list[str] | None = None) -> int:
         QMessageBox.critical(None, f"{APP_NAME} could not start", str(exc))
         return 1
 
+    configure_ui_state(config.data_dir / "ui_state.ini")
     try:
         # Held for the GUI's lifetime so a CLI restore cannot swap the database
         # under an open session; backup and organisation keep their own locks.

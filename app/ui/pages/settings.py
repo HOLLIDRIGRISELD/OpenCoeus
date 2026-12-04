@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
+    QProgressBar,
     QPushButton,
     QSpinBox,
     QWidget,
@@ -228,6 +228,12 @@ class SettingsPage(BasePage):
         row.addWidget(self.probe_button)
         row.addStretch(1)
         card.add_layout(row)
+        self.probe_progress = QProgressBar()
+        self.probe_progress.setRange(0, 0)
+        self.probe_progress.setTextVisible(False)
+        self.probe_progress.setAccessibleName("Capability probe progress")
+        self.probe_progress.setVisible(False)
+        card.add(self.probe_progress)
         self.fallback_label = hint_label("")
         card.add(self.fallback_label)
         return card
@@ -333,7 +339,6 @@ class SettingsPage(BasePage):
             return
         if problems:
             self._feedback(" ".join(problems), RED)
-            QMessageBox.warning(self, "Settings not saved", "\n".join(problems))
             return
         self._feedback("Settings saved and applied. New analyses use the updated values.", GREEN)
         self.message.emit("Settings saved.")
@@ -344,6 +349,7 @@ class SettingsPage(BasePage):
     def _probe(self) -> None:
         self.probe_button.setEnabled(False)
         self.probe_button.setText("Probing…")
+        self.probe_progress.setVisible(True)
 
         def work(_progress, _cancel):  # type: ignore[no-untyped-def]
             return self.ctx.capabilities(probe=True)
@@ -351,6 +357,7 @@ class SettingsPage(BasePage):
         def done(statuses: object) -> None:
             self.probe_button.setEnabled(True)
             self.probe_button.setText("Probe models")
+            self.probe_progress.setVisible(False)
             if isinstance(statuses, list):
                 self._render_capabilities(statuses)
             self.message.emit("Capability probe finished.")
@@ -358,6 +365,7 @@ class SettingsPage(BasePage):
         def failed(error: str) -> None:
             self.probe_button.setEnabled(True)
             self.probe_button.setText("Probe models")
+            self.probe_progress.setVisible(False)
             self.message.emit(f"Capability probe failed: {error}")
 
         self.run_task(work, label="Capability probe", on_done=done, on_failed=failed)
