@@ -7,9 +7,12 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from app.core.constants import STATUS_ORGANISED
 from app.core.logging_config import get_logger
 from app.infrastructure.database import Database
 from app.infrastructure.models import BatchExecution, BatchExecutionItem
+from app.infrastructure.repositories.files import FileRepository
+from app.infrastructure.repositories.operations import OperationRepository
 
 logger = get_logger(__name__)
 
@@ -158,9 +161,17 @@ def cleanup_stale_batches(db: Database) -> None:
     """Reconcile batch items against the filesystem after an interrupted run."""
 
     repo = BatchRepository(db)
+    files = FileRepository(db)
+    operations = OperationRepository(db)
     for batch in repo.unfinished():
         for item in repo.items_for_batch(batch.id):
-            if item.state in (COMPLETED, ROLLED_BACK, UNAVAILABLE):
+            if item.state in (ROLLED_BACK, UNAVAILABLE):
+                continue
+            if item.state == COMPLETED:
+                # The crash may have happened after the move but before the
+                # database caught up, so re-apply the completed state.
+                if item.final_path.is_file():
+                    _reconcile_completed(batch.plan_id, item, files, operations)
                 continue
             if item.holding_path.is_file():
                 if item.original_path.exists():
@@ -172,6 +183,7 @@ def cleanup_stale_batches(db: Database) -> None:
                 repo.set_item_state(batch.id, item.file_id, HELD)
             elif item.final_path.is_file():
                 repo.set_item_state(batch.id, item.file_id, COMPLETED)
+                _reconcile_completed(batch.plan_id, item, files, operations)
             elif item.original_path.is_file():
                 repo.set_item_state(batch.id, item.file_id, ROLLED_BACK)
             else:
@@ -191,3 +203,17 @@ def cleanup_stale_batches(db: Database) -> None:
             repo.set_state(batch.id, COMPLETED)
         else:
             repo.set_state(batch.id, ROLLED_BACK)
+
+
+def _reconcile_completed(
+    plan_id: int,
+    item: BatchItemRecord,
+    files: FileRepository,
+    operations: OperationRepository,
+) -> None:
+    files.update_location(item.file_id, item.final_path)
+    files.update_status(item.file_id, STATUS_ORGANISED)
+    plan_item_id = operations.plan_item_id_for(plan_id, item.file_id)
+    if plan_item_id is not None:
+        operations.reconcile_completed_item(plan_item_id)
+        operations.set_item_status(plan_item_id, "completed")

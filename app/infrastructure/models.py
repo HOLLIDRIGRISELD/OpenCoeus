@@ -222,6 +222,7 @@ class EmbeddingBlob(Base):
     __table_args__ = (
         UniqueConstraint("chunk_id", "model_name", name="uq_embedding_blob_chunk_model"),
         Index("ix_embedding_blobs_file_model", "file_id", "model_name"),
+        Index("ix_embedding_blobs_model_chunk", "model_name", "file_id", "chunk_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

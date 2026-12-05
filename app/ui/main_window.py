@@ -37,6 +37,8 @@ from app.ui.pages import (
     SettingsPage,
 )
 
+RESTORE_DRAIN_MS = 5000
+
 NAVIGATION: tuple[tuple[str, str, str, str], ...] = (
     ("dashboard", "Overview", "Overview", "The state of your library at a glance."),
     ("scanner", "Scan & analyse", "Scan & analyse", "Discover files and run the local analysis pipeline."),
@@ -343,7 +345,8 @@ class MainWindow(QMainWindow):
         """
 
         self.cancel_tasks()
-        QThreadPool.globalInstance().waitForDone()
+        if not QThreadPool.globalInstance().waitForDone(RESTORE_DRAIN_MS):
+            return False
         self._restoring = True
         self.setEnabled(False)
         return True
@@ -360,7 +363,12 @@ class MainWindow(QMainWindow):
             self._busy_label.setText("Stopping…")
             QApplication.processEvents()
         self.cancel_tasks()
-        QThreadPool.globalInstance().waitForDone(5000)
+        if not QThreadPool.globalInstance().waitForDone(5000):
+            self.statusBar().showMessage(
+                "Background tasks are still stopping; close again in a moment.", 5000
+            )
+            event.ignore()
+            return
         event.accept()
 
 

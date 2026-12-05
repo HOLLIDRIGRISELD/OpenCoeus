@@ -124,6 +124,26 @@ def test_settings_reject_non_loopback_llm_url(context: AppContext) -> None:
     assert problems and "llm.base_url" in problems[0]
     assert context.settings.snapshot() == before
 
+def test_settings_reject_empty_model_names_and_huge_batch(context: AppContext) -> None:
+    before = context.settings.snapshot()
+
+    assert context.settings.update({"llm.model": ""}) == ["llm.model must not be empty."]
+    assert context.settings.update({"embeddings.model": "   "}) == ["embeddings.model must not be empty."]
+    assert context.settings.update({"app.scan_batch_size": 1001}) == [
+        "The scan batch size must not exceed 1000."
+    ]
+    assert context.settings.snapshot() == before
+
+
+def test_settings_reject_empty_model_names(context: AppContext) -> None:
+    before = context.settings.snapshot()
+
+    assert context.settings.update({"llm.model": ""}) == ["llm.model must not be empty."]
+    assert context.settings.update({"embeddings.model": "   "}) == ["embeddings.model must not be empty."]
+    assert context.settings.update({"app.scan_batch_size": 1001}) == ["The scan batch size must not exceed 1000."]
+    assert context.settings.snapshot() == before
+
+
 
 def test_settings_accept_loopback_llm_url(context: AppContext) -> None:
     problems = context.settings.update({"llm.base_url": "http://localhost:11434"})

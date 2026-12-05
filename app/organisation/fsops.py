@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -21,6 +22,8 @@ from app.core.logging_config import get_logger
 from app.processing.hashing import sha256_file
 
 logger = get_logger(__name__)
+
+_TEMPORARY_RE = re.compile(r"^\.opencoeus-[0-9a-f]{32}-(.+)$", re.IGNORECASE)
 
 
 class HashMismatchError(OSError):
@@ -58,7 +61,7 @@ def _rename_case_only(source: Path, destination: Path, expected_hash: str | None
     directory makes the case change real while preserving the no-overwrite rule.
     """
 
-    temporary = source.with_name(f".opencoeus-{uuid.uuid4().hex}{source.suffix}")
+    temporary = source.with_name(f".opencoeus-{uuid.uuid4().hex}-{source.name}")
     reserve_path(temporary)
     try:
         os.replace(source, temporary)
@@ -80,7 +83,7 @@ def _rename_case_only(source: Path, destination: Path, expected_hash: str | None
     if expected_hash:
         valid, reason = verify_destination(destination, expected_hash=expected_hash)
         if not valid:
-            rollback = source.with_name(f".opencoeus-{uuid.uuid4().hex}{source.suffix}")
+            rollback = source.with_name(f".opencoeus-{uuid.uuid4().hex}-{source.name}")
             reserve_path(rollback)
             try:
                 os.replace(destination, rollback)
@@ -94,6 +97,36 @@ def _rename_case_only(source: Path, destination: Path, expected_hash: str | None
                     os.replace(rollback, destination)
                 raise
             raise HashMismatchError(reason or "The renamed file failed verification.")
+
+
+def recover_orphan_temporaries(directory: Path) -> int:
+    """Restore files left behind by an interrupted case-only rename.
+
+    The temporary name carries the original filename, so an orphan can be moved
+    back without guessing. Files whose original name already exists are left
+    alone: they are not ours to overwrite or delete.
+    """
+
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return 0
+    recovered = 0
+    for candidate in entries:
+        match = _TEMPORARY_RE.match(candidate.name)
+        if match is None or not candidate.is_file():
+            continue
+        original = candidate.with_name(match.group(1))
+        if original.exists():
+            continue
+        try:
+            os.replace(candidate, original)
+        except OSError as exc:
+            logger.warning("Could not recover interrupted rename %s: %s", candidate, exc)
+            continue
+        recovered += 1
+        logger.warning("Recovered %s from an interrupted rename", original)
+    return recovered
 
 
 def move_no_overwrite(

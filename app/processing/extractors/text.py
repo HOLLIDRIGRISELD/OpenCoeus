@@ -37,7 +37,7 @@ def _markup_title(text: str) -> str | None:
     return value.strip(" .") or None
 
 
-def _decode_limited(path: Path) -> tuple[str, str, bool]:
+def _decode_limited(path: Path) -> tuple[str, str, bool, bool]:
     parts: list[str] = []
     total = 0
     bytes_read = 0
@@ -45,13 +45,17 @@ def _decode_limited(path: Path) -> tuple[str, str, bool]:
     used_encoding = ""
     replaced = False
     meaningful = False
+    truncated_read = False
 
     with path.open("rb") as handle:
         first_chunk = True
-        while (
-            (not meaningful or total < _READ_TARGET_CHARS)
-            and bytes_read < _MAX_READ_BYTES
-        ):
+        while True:
+            if meaningful and total >= _READ_TARGET_CHARS:
+                truncated_read = True
+                break
+            if bytes_read >= _MAX_READ_BYTES:
+                truncated_read = True
+                break
             chunk = handle.read(min(_READ_CHUNK_BYTES, _MAX_READ_BYTES - bytes_read))
             if not chunk:
                 break
@@ -99,7 +103,7 @@ def _decode_limited(path: Path) -> tuple[str, str, bool]:
         if tail:
             parts.append(tail)
 
-    return "".join(parts), used_encoding, replaced
+    return "".join(parts), used_encoding, replaced, truncated_read
 
 
 class TextExtractor(BaseExtractor):
@@ -109,15 +113,21 @@ class TextExtractor(BaseExtractor):
 
     def extract(self, path: Path) -> ExtractionResult:
         warnings: list[str] = []
-        decoded, used_encoding, replaced = _decode_limited(path)
+        decoded, used_encoding, replaced, truncated_read = _decode_limited(path)
         if replaced:
             warnings.append("Some characters could not be decoded and were replaced.")
-        text = decoded.strip()
+        text = decoded.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if truncated_read or len(text) > MAX_TEXT_CHARS:
+            warnings.append(
+                f"Document text truncated to {MAX_TEXT_CHARS:,} characters for processing."
+            )
+            if len(text) > MAX_TEXT_CHARS:
+                text = text[:MAX_TEXT_CHARS].rstrip()
         if not text:
             warnings.append("The file is empty.")
 
         return ExtractionResult(
-            text=self._truncate(text, warnings),
+            text=text,
             method=self.name,
             success=True,
             page_count=None,

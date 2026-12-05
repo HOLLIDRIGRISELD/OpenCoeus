@@ -15,6 +15,8 @@ from app.domain.models import SearchHit
 from app.infrastructure.repositories.analysis import AnalysisRepository
 from app.intelligence.embeddings import EmbeddingEngine
 
+SCORE_BATCH_SIZE = 2048
+
 
 class SemanticSearch:
     """Cosine-similarity search over chunk embeddings."""
@@ -37,6 +39,23 @@ class SemanticSearch:
             cancel.raise_if_cancelled()
         query_vector = self._embeddings.encode_one(query)
         best: dict[int, tuple[float, str]] = {}
+        batch_ids: list[int] = []
+        batch_vectors: list[np.ndarray] = []
+        batch_texts: list[str] = []
+
+        def flush() -> None:
+            if not batch_vectors:
+                return
+            scores = np.vstack(batch_vectors) @ query_vector
+            for file_id, score, text in zip(batch_ids, scores, batch_texts):
+                similarity = float(score)
+                current = best.get(file_id)
+                if current is None or similarity > current[0]:
+                    best[file_id] = (similarity, text)
+            batch_ids.clear()
+            batch_vectors.clear()
+            batch_texts.clear()
+
         for file_id, vector, chunk_text in self._analyses.iter_embeddings(
             self._embeddings.model_name
         ):
@@ -44,10 +63,12 @@ class SemanticSearch:
                 cancel.raise_if_cancelled()
             if vector.shape != query_vector.shape:
                 continue
-            similarity = float(np.dot(query_vector, vector))
-            current = best.get(file_id)
-            if current is None or similarity > current[0]:
-                best[file_id] = (similarity, chunk_text)
+            batch_ids.append(file_id)
+            batch_vectors.append(vector)
+            batch_texts.append(chunk_text)
+            if len(batch_ids) >= SCORE_BATCH_SIZE:
+                flush()
+        flush()
 
         ranked = sorted(best.items(), key=lambda item: item[1][0], reverse=True)
         top = ranked[: max(limit * 2, limit)]

@@ -48,20 +48,26 @@ class SearchIndexer:
         """Recreate the FTS index for every file. Returns the number indexed."""
 
         total = 0
-        with self._db.batch(), self._db.session() as session:
-            rows = session.execute(
-                select(File.id, File.current_name, DocumentContent.text)
-                .outerjoin(DocumentContent, DocumentContent.file_id == File.id)
-                .order_by(File.id)
-            ).yield_per(REBUILD_BATCH_SIZE)
-            batch: list[tuple[int, str, str | None]] = []
-            for row in rows:
-                batch.append(row)
-                if len(batch) >= REBUILD_BATCH_SIZE:
-                    total += self._write_batch(session, batch)
-                    batch.clear()
-            if batch:
-                total += self._write_batch(session, batch)
+        last_id = 0
+        while True:
+            # One short transaction per batch so a large rebuild never holds the
+            # SQLite write lock (or a huge rollback journal) for its whole run.
+            with self._db.batch(), self._db.session() as session:
+                rows = list(
+                    session.execute(
+                        select(File.id, File.current_name, DocumentContent.text)
+                        .outerjoin(DocumentContent, DocumentContent.file_id == File.id)
+                        .where(File.id > last_id)
+                        .order_by(File.id)
+                        .limit(REBUILD_BATCH_SIZE)
+                    ).all()
+                )
+                if not rows:
+                    break
+                total += self._write_batch(session, rows)
+                last_id = rows[-1][0]
+                if len(rows) < REBUILD_BATCH_SIZE:
+                    break
         logger.info("Rebuilt FTS index for %d files", total)
         return total
 

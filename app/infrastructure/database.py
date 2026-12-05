@@ -58,6 +58,8 @@ PERFORMANCE_INDEXES = (
     "ON files(processing_status, current_path)",
     "CREATE INDEX IF NOT EXISTS ix_plan_items_file_latest "
     "ON plan_items(file_id, plan_id DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_embedding_blobs_model_chunk "
+    "ON embedding_blobs(model_name, file_id, chunk_id)",
 )
 
 
@@ -489,6 +491,7 @@ class Database:
 
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             safety = path.with_name(f"{path.name}.pre-restore-{stamp}.db")
+            staged = path.with_name(f"{path.name}.restore-{stamp}.tmp")
             try:
                 source = sqlite3.connect(path)
                 target = sqlite3.connect(safety)
@@ -498,14 +501,25 @@ class Database:
                     target.close()
                     source.close()
 
+                # Build the replacement beside the live file, validate it, then
+                # swap atomically. A failed copy never touches the live database.
                 source = sqlite3.connect(f"{backup_file.resolve().as_uri()}?mode=ro", uri=True)
-                target = sqlite3.connect(path)
+                target = sqlite3.connect(staged)
                 try:
                     source.backup(target)
                 finally:
                     target.close()
                     source.close()
-            except (OSError, sqlite3.Error) as exc:
+                self._validate_backup(staged)
+                staged.replace(path)
+                for suffix in ("-wal", "-shm"):
+                    with suppress(OSError):
+                        Path(f"{path}{suffix}").unlink()
+            except (OSError, sqlite3.Error, DatabaseError) as exc:
+                staged.unlink(missing_ok=True)
+                if not path.is_file():
+                    with suppress(OSError):
+                        safety.replace(path)
                 raise DatabaseError(f"Could not restore database: {exc}") from exc
             self.engine.dispose()
 

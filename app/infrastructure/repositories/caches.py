@@ -9,12 +9,16 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
-from sqlalchemy import or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.infrastructure.database import Database
 from app.infrastructure.models import AnalysisCacheEntry, FileFingerprint
-from app.infrastructure.repositories._helpers import iter_chunks, row_chunk_size
+from app.infrastructure.repositories._helpers import (
+    SQLITE_BIND_CHUNK,
+    iter_chunks,
+    row_chunk_size,
+)
 
 
 class FileFingerprintRepository:
@@ -25,14 +29,11 @@ class FileFingerprintRepository:
 
     def all_for_root(self, root: str) -> dict[str, tuple[int, int, str]]:
         base = root.rstrip("/\\")
-        prefix = f"{base}{os.sep}" if base else os.sep
+        prefixes = tuple({f"{base}/", f"{base}\\"}) if base else (os.sep,)
         with self._db.session() as session:
             rows = session.scalars(
                 select(FileFingerprint).where(
-                    or_(
-                        FileFingerprint.path == base,
-                        FileFingerprint.path.startswith(prefix),
-                    )
+                    or_(FileFingerprint.path == base, *(FileFingerprint.path.startswith(p) for p in prefixes))
                 )
             ).all()
             return {
@@ -71,6 +72,15 @@ class AnalysisCacheRepository:
         with self._db.session() as session:
             return set(session.scalars(select(AnalysisCacheEntry.key)))
 
+    def contains(self, key: str) -> bool:
+        with self._db.engine.connect() as connection:
+            return (
+                connection.execute(
+                    select(AnalysisCacheEntry.key).where(AnalysisCacheEntry.key == key)
+                ).first()
+                is not None
+            )
+
     def get(self, key: str) -> tuple[dict[str, Any], list[np.ndarray]] | None:
         with self._db.session() as session:
             row = session.get(AnalysisCacheEntry, key)
@@ -102,3 +112,25 @@ class AnalysisCacheRepository:
                 return
             row.payload = encoded
             row.vectors = buffer.getvalue()
+
+    def prune(self, max_entries: int = 10_000) -> int:
+        limit = max(1, max_entries)
+        with self._db.engine.connect() as connection:
+            total = connection.scalar(select(func.count()).select_from(AnalysisCacheEntry)) or 0
+        excess = total - limit
+        if excess <= 0:
+            return 0
+        with self._db.session() as session:
+            oldest = list(
+                session.scalars(
+                    select(AnalysisCacheEntry.key)
+                    .order_by(AnalysisCacheEntry.created_at, AnalysisCacheEntry.key)
+                    .limit(excess)
+                ).all()
+            )
+            deleted = 0
+            for chunk in iter_chunks(oldest, SQLITE_BIND_CHUNK - 1):
+                deleted += session.execute(
+                    delete(AnalysisCacheEntry).where(AnalysisCacheEntry.key.in_(chunk))
+                ).rowcount or 0
+            return int(deleted)

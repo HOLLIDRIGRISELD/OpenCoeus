@@ -190,6 +190,35 @@ class OperationRepository:
                 raise DatabaseError(f"Plan item {item_id} was not found.")
             item.conflict = conflict
 
+    def plan_item_id_for(self, plan_id: int, file_id: int) -> int | None:
+        """Return the newest plan item for ``file_id`` within ``plan_id``."""
+
+        with self._db.session() as session:
+            return session.scalar(
+                select(PlanItem.id)
+                .where(PlanItem.plan_id == plan_id, PlanItem.file_id == file_id)
+                .order_by(PlanItem.id.desc())
+                .limit(1)
+            )
+
+    def reconcile_completed_item(self, plan_item_id: int) -> None:
+        """Mark a leftover operation complete after the file was found at its destination."""
+
+        with self._db.session() as session:
+            session.execute(
+                update(Operation)
+                .where(
+                    Operation.plan_item_id == plan_item_id,
+                    Operation.status != OperationStatus.COMPLETED.value,
+                )
+                .values(
+                    status=OperationStatus.COMPLETED.value,
+                    destination_hash=Operation.original_hash,
+                    undoable=Operation.original_hash.is_not(None),
+                    completed_at=utcnow(),
+                )
+            )
+
     def record_operation(
         self,
         *,

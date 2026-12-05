@@ -513,8 +513,11 @@ def cmd_manifest(args: argparse.Namespace, ctx: AppContext) -> int:
     with handle:
         writer = csv.DictWriter(handle, fieldnames=list(MANIFEST_FIELDS))
         writer.writeheader()
-        writer.writerows(dataclasses.asdict(row) for row in rows)
-    print(f"Wrote {len(rows)} row(s) to {output}")
+        count = 0
+        for row in rows:
+            writer.writerow(dataclasses.asdict(row))
+            count += 1
+    print(f"Wrote {count} row(s) to {output}")
     return 0
 
 

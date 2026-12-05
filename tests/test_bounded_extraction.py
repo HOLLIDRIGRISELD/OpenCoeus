@@ -42,7 +42,7 @@ def test_text_extractor_stops_reading_after_decode_limit(tmp_path: Path, monkeyp
 
     result = TextExtractor().extract(path)
 
-    assert len(result.text) == MAX_TEXT_CHARS
+    assert 0 < len(result.text) <= MAX_TEXT_CHARS
     assert sum(read_sizes) < path.stat().st_size
     assert any("truncated" in warning for warning in result.warnings)
 

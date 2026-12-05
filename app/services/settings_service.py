@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import AppConfig, validate_loopback_url
-from app.core.constants import MAX_FILENAME_LENGTH
+from app.core.constants import MAX_FILENAME_LENGTH, MAX_SCAN_BATCH_SIZE
 from app.infrastructure.repositories.settings import SettingsRepository
 
 _DEFAULTS: dict[str, Any] = {
@@ -206,6 +206,13 @@ class SettingsService:
             problems.append("The maximum file size must be at least 1 MB.")
         if "app.scan_batch_size" in parsed and int(parsed["app.scan_batch_size"]) < 1:
             problems.append("The scan batch size must be at least 1.")
+        if "app.scan_batch_size" in parsed and int(parsed["app.scan_batch_size"]) > MAX_SCAN_BATCH_SIZE:
+            problems.append(
+                f"The scan batch size must not exceed {MAX_SCAN_BATCH_SIZE}."
+            )
+        for key in ("llm.model", "embeddings.model"):
+            if key in parsed and not str(parsed[key]).strip():
+                problems.append(f"{key} must not be empty.")
 
         if problems:
             return problems

@@ -16,12 +16,15 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from app.core.config import AppConfig
 from app.core.constants import APP_NAME, APP_VERSION
 from app.core.exceptions import OpenCoeusError, OperationConflictError
+from app.core.logging_config import get_logger
 from app.core.process_lock import APP_LOCK_NAME, ProcessLock
 from app.intelligence.runtime import LocalRuntime
 from app.services.context import AppContext
 from app.ui.main_window import MainWindow
 from app.ui.theme import STYLESHEET
 from app.ui.widgets import configure_ui_state
+
+logger = get_logger(__name__)
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -77,7 +80,9 @@ def _run_locked(app: QApplication, config: AppConfig) -> int:
     try:
         return app.exec()
     finally:
-        QThreadPool.globalInstance().waitForDone()
+        # Never let a stuck background task block the process from exiting.
+        if not QThreadPool.globalInstance().waitForDone(10_000):
+            logger.warning("Background tasks did not finish before shutdown")
         if runtime is not None:
             runtime.stop()
         if runtime_thread is not None and runtime_thread.ident is not None:

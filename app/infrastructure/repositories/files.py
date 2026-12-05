@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
 from sqlalchemy import and_, case, func, or_, select, update
@@ -28,7 +28,7 @@ from app.infrastructure.models import (
     PlanItem,
     Tag,
 )
-from app.infrastructure.repositories._helpers import category_path_map
+from app.infrastructure.repositories._helpers import category_path_map, iter_chunks
 
 SQLITE_BIND_CHUNK = 500
 
@@ -247,12 +247,18 @@ class FileRepository:
         if not records:
             return {}, {}, {}
         file_ids = [record.id for record in records]
+        latest_ids = (
+            select(func.max(DocumentAnalysis.id).label("id"))
+            .where(DocumentAnalysis.file_id.in_(file_ids))
+            .group_by(DocumentAnalysis.file_id)
+            .subquery()
+        )
         analyses = {
             row.file_id: row
             for row in session.scalars(
-                select(DocumentAnalysis)
-                .where(DocumentAnalysis.file_id.in_(file_ids))
-                .order_by(DocumentAnalysis.id)
+                select(DocumentAnalysis).join(
+                    latest_ids, DocumentAnalysis.id == latest_ids.c.id
+                )
             ).all()
         }
         paths = category_path_map(session)
@@ -308,28 +314,33 @@ class FileRepository:
             select(FileMeta.title).where(FileMeta.file_id == File.id).scalar_subquery()
         )
         with self._db.session() as session:
-            rows = session.execute(
-                select(
-                    File.id,
-                    File.current_name,
-                    File.current_path,
-                    File.extension,
-                    File.sha256_hash,
-                    File.file_size,
-                    File.modified_at,
-                    File.detected_format,
-                    latest_title.label("analysis_title"),
-                    meta_title.label("meta_title"),
-                ).where(File.id.in_(file_ids))
-            ).all()
+            rows = []
+            for chunk in iter_chunks(file_ids):
+                rows.extend(
+                    session.execute(
+                        select(
+                            File.id,
+                            File.current_name,
+                            File.current_path,
+                            File.extension,
+                            File.sha256_hash,
+                            File.file_size,
+                            File.modified_at,
+                            File.detected_format,
+                            latest_title.label("analysis_title"),
+                            meta_title.label("meta_title"),
+                        ).where(File.id.in_(chunk))
+                    ).all()
+                )
             paths = category_path_map(session)
             categories: dict[int, int | None] = {}
-            for file_id, category_id in session.execute(
-                select(DocumentAnalysis.file_id, DocumentAnalysis.category_id)
-                .where(DocumentAnalysis.file_id.in_(file_ids))
-                .order_by(DocumentAnalysis.id)
-            ):
-                categories[file_id] = category_id
+            for chunk in iter_chunks(file_ids):
+                for file_id, category_id in session.execute(
+                    select(DocumentAnalysis.file_id, DocumentAnalysis.category_id)
+                    .where(DocumentAnalysis.file_id.in_(chunk))
+                    .order_by(DocumentAnalysis.id)
+                ):
+                    categories[file_id] = category_id
             return {
                 row.id: {
                     "id": row.id,
@@ -346,29 +357,29 @@ class FileRepository:
                 for row in rows
             }
 
-    def manifest_rows(self) -> list[ManifestRow]:
-        """Return one audit row per file with the newest plan and operation only."""
+    def manifest_rows(self) -> Iterator[ManifestRow]:
+        """Yield one audit row per file with the newest plan and operation only."""
 
-        latest_plan = (
-            select(PlanItem.action)
-            .where(PlanItem.file_id == File.id)
-            .order_by(PlanItem.plan_id.desc(), PlanItem.id.desc())
-            .limit(1)
-            .scalar_subquery()
+        def newest(model, column, order):  # type: ignore[no-untyped-def]
+            ranked = (
+                select(
+                    model.file_id.label("file_id"),
+                    column.label("value"),
+                    func.row_number()
+                    .over(partition_by=model.file_id, order_by=order)
+                    .label("rank"),
+                )
+            ).subquery()
+            return ranked
+
+        latest_plan = newest(
+            PlanItem, PlanItem.action, [PlanItem.plan_id.desc(), PlanItem.id.desc()]
         )
-        latest_operation = (
-            select(Operation.status)
-            .where(Operation.file_id == File.id)
-            .order_by(Operation.id.desc())
-            .limit(1)
-            .scalar_subquery()
-        )
-        latest_category = (
-            select(DocumentAnalysis.category_id)
-            .where(DocumentAnalysis.file_id == File.id)
-            .order_by(DocumentAnalysis.id.desc())
-            .limit(1)
-            .scalar_subquery()
+        latest_operation = newest(Operation, Operation.status, [Operation.id.desc()])
+        latest_category = newest(
+            DocumentAnalysis,
+            DocumentAnalysis.category_id,
+            [DocumentAnalysis.id.desc()],
         )
         with self._db.session() as session:
             categories = category_path_map(session)
@@ -380,13 +391,42 @@ class FileRepository:
                     File.sha256_hash,
                     File.processing_status,
                     File.modified_at,
+                    latest_plan.c.value,
+                    latest_operation.c.value,
+                    latest_category.c.value,
+                )
+                .outerjoin(
                     latest_plan,
+                    and_(latest_plan.c.file_id == File.id, latest_plan.c.rank == 1),
+                )
+                .outerjoin(
                     latest_operation,
+                    and_(
+                        latest_operation.c.file_id == File.id,
+                        latest_operation.c.rank == 1,
+                    ),
+                )
+                .outerjoin(
                     latest_category,
-                ).order_by(File.current_path)
-            ).all()
-            return [
-                ManifestRow(
+                    and_(
+                        latest_category.c.file_id == File.id,
+                        latest_category.c.rank == 1,
+                    ),
+                )
+                .order_by(File.current_path)
+            )
+            for (
+                path,
+                name,
+                size,
+                sha256,
+                status,
+                modified,
+                planned_action,
+                operation_status,
+                category_id,
+            ) in rows:
+                yield ManifestRow(
                     path=path,
                     name=name,
                     size_bytes=size,
@@ -397,18 +437,6 @@ class FileRepository:
                     last_planned_action=planned_action or "",
                     last_operation_status=operation_status or "",
                 )
-                for (
-                    path,
-                    name,
-                    size,
-                    sha256,
-                    status,
-                    modified,
-                    planned_action,
-                    operation_status,
-                    category_id,
-                ) in rows
-            ]
 
     def get_record(self, file_id: int) -> dict[str, object] | None:
         """Return a denormalised record for planning without an open session."""
@@ -481,22 +509,27 @@ class FileRepository:
         candidates = {file_id: sha256 for file_id, sha256 in hashes.items() if sha256}
         if not candidates:
             return {}
-        with self._db.session() as session:
-            rows = session.execute(
-                select(File.id, File.sha256_hash)
-                .join(DocumentAnalysis, DocumentAnalysis.file_id == File.id)
-                .where(
-                    File.sha256_hash.in_(set(candidates.values())),
-                    File.id.not_in(file_ids),
-                    File.processing_status.in_(
-                        [STATUS_ANALYSED, STATUS_ORGANISED, STATUS_PENDING_REVIEW]
-                    ),
-                )
-                .order_by(DocumentAnalysis.id.desc())
-            ).all()
+        # Excluding the batch's own ids in SQL would need one bind per file and
+        # overflow the parameter limit on large batches, so filter in Python.
+        excluded = set(file_ids)
         sources: dict[str, int] = {}
-        for source_id, sha256 in rows:
-            sources.setdefault(sha256, source_id)
+        with self._db.session() as session:
+            for chunk in iter_chunks(set(candidates.values())):
+                rows = session.execute(
+                    select(File.id, File.sha256_hash)
+                    .join(DocumentAnalysis, DocumentAnalysis.file_id == File.id)
+                    .where(
+                        File.sha256_hash.in_(chunk),
+                        File.processing_status.in_(
+                            [STATUS_ANALYSED, STATUS_ORGANISED, STATUS_PENDING_REVIEW]
+                        ),
+                    )
+                    .order_by(DocumentAnalysis.id.desc())
+                ).all()
+                for source_id, sha256 in rows:
+                    if source_id in excluded:
+                        continue
+                    sources.setdefault(sha256, source_id)
         return {
             file_id: sources[sha256]
             for file_id, sha256 in candidates.items()

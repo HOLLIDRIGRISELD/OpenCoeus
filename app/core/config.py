@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
 
+from app.core.constants import MAX_SCAN_BATCH_SIZE
 from app.core.exceptions import ConfigurationError
 
 logger = logging.getLogger(__name__)
@@ -86,6 +87,10 @@ def _validate_value(key: str, value: object) -> object:
     if key in INT_KEYS:
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ConfigurationError(f"{prefix} must be a positive integer.")
+        if key == "scan_batch_size" and value > MAX_SCAN_BATCH_SIZE:
+            raise ConfigurationError(
+                f"{prefix} must not exceed {MAX_SCAN_BATCH_SIZE}."
+            )
         return value
     if key in FLOAT_KEYS:
         if isinstance(value, bool) or not isinstance(value, (int, float)):

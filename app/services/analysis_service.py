@@ -229,7 +229,7 @@ class AnalysisService:
         name_cache: dict[Path, set[str]] = {}
         reserved_names: set[str] = set()
         records = self._files.light_records(file_ids)
-        cache_keys = self._analysis_cache.all_keys() if self._analysis_cache is not None else set()
+        cache_keys: set[str] | None = None
         duplicate_sources = self._files.find_analysed_duplicates(
             file_ids,
             {file_id: str(record.get("hash") or "") for file_id, record in records.items()},
@@ -354,6 +354,8 @@ class AnalysisService:
             raise
 
         self._embeddings.prune_cache()
+        if self._analysis_cache is not None:
+            self._analysis_cache.prune()
         report.duration_seconds = round(time.perf_counter() - started, 3)
         emit(
             progress,
@@ -843,7 +845,7 @@ class AnalysisService:
     def _preparation_job(
         self,
         record: dict[str, object],
-        cache_keys: set[str],
+        cache_keys: set[str] | None,
         cache_signature: tuple[str, bool],
     ) -> PreparationJob | None:
         path = Path(str(record["path"]))
@@ -858,7 +860,12 @@ class AnalysisService:
         cache_prefix, cache_enabled = cache_signature
         if cache_enabled and content_hash:
             key = self._cache_key(content_hash, extractor.version, cache_prefix)
-            if key in cache_keys:
+            hit = self._analysis_cache is not None and (
+                key in cache_keys
+                if cache_keys is not None
+                else self._analysis_cache.contains(key)
+            )
+            if hit:
                 return None
         return path, detected, str(record["name"]), record
 

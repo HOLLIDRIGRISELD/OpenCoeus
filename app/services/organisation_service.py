@@ -676,15 +676,11 @@ class OrganisationService:
                         if operation_id is not None:
                             self._operations.add_event(operation_id, "rollback_failed", detail)
                         continue
-                if record.original_path.exists():
-                    logger.warning(
-                        "Batch %s left %s in the holding area: original path is occupied",
-                        batch_id,
-                        source,
-                    )
-                    continue
+                restore_target = record.original_path
+                if restore_target.exists():
+                    restore_target = _conflict_free_path(restore_target)
                 try:
-                    move_no_overwrite(source, record.original_path)
+                    move_no_overwrite(source, restore_target)
                 except Exception as restore_exc:
                     logger.warning(
                         "Batch %s could not restore %s: %s",
@@ -697,8 +693,19 @@ class OrganisationService:
                 plan_item_id = plan_item_ids.get(record.file_id)
                 if plan_item_id is not None:
                     self._operations.mark_plan_item_operations_rolled_back(plan_item_id)
-                if reached_final:
-                    self._files.update_location(record.file_id, record.original_path)
+                if restore_target != record.original_path:
+                    detail = (
+                        f"Original path {record.original_path} was occupied; "
+                        f"restored the file to {restore_target}"
+                    )
+                    logger.warning("Batch %s: %s", batch_id, detail)
+                    operation_id = operation_ids_by_file.get(record.file_id)
+                    if operation_id is not None:
+                        self._operations.add_event(
+                            operation_id, "restored_elsewhere", detail
+                        )
+                if reached_final or restore_target != record.original_path:
+                    self._files.update_location(record.file_id, restore_target)
                     self._files.update_status(record.file_id, STATUS_ANALYSED)
                     self._analyses.set_suggestion_status_for_file(
                         record.file_id, SUGGESTION_ACCEPTED
@@ -707,7 +714,7 @@ class OrganisationService:
                         self._indexer.index_file(record.file_id)
                     except Exception:
                         logger.exception(
-                            "Could not restore search index for %s", record.original_path
+                            "Could not restore search index for %s", restore_target
                         )
                     if plan_item_id is not None:
                         self._operations.set_item_status(plan_item_id, "pending")
@@ -836,6 +843,17 @@ def _action(value: str):  # type: ignore[no-untyped-def]
         return ActionType(value)
     except ValueError:
         return ActionType.RENAME_AND_MOVE
+
+
+def _conflict_free_path(path: Path) -> Path:
+    """Return a sibling name that does not overwrite the newly occupied path."""
+
+    counter = 1
+    while True:
+        candidate = path.with_name(f"{path.stem} (restored {counter}){path.suffix}")
+        if not candidate.exists():
+            return candidate
+        counter += 1
 
 
 __all__ = ["OrganisationPreviews", "OrganisationService"]

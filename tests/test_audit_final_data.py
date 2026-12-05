@@ -24,8 +24,9 @@ def test_main_window_stop_for_restore_cancels_tasks_and_disables_window(
     )
 
     class FakePool:
-        def waitForDone(self) -> None:
+        def waitForDone(self, _timeout: int = -1) -> bool:
             events.append("drain")
+            return True
 
     monkeypatch.setattr(
         "app.ui.main_window.QThreadPool",
@@ -35,6 +36,28 @@ def test_main_window_stop_for_restore_cancels_tasks_and_disables_window(
     MainWindow.stop_for_restore(window)  # type: ignore[arg-type]
 
     assert events == ["cancel", "drain", ("enabled", False)]
+
+
+def test_main_window_stop_for_restore_reports_still_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[object] = []
+    window = SimpleNamespace(
+        cancel_tasks=lambda: events.append("cancel"),
+        setEnabled=lambda enabled: events.append(("enabled", enabled)),
+    )
+
+    class FakePool:
+        def waitForDone(self, _timeout: int = -1) -> bool:
+            return False
+
+    monkeypatch.setattr(
+        "app.ui.main_window.QThreadPool",
+        SimpleNamespace(globalInstance=lambda: FakePool()),
+    )
+
+    assert MainWindow.stop_for_restore(window) is False  # type: ignore[arg-type]
+    assert events == ["cancel"]
 
 
 def _restore_fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, fails: bool):

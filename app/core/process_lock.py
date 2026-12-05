@@ -97,6 +97,9 @@ class ProcessLock:
     @staticmethod
     def _release(file_descriptor: int) -> None:
         if os.name == "nt":
+            # msvcrt locks the byte at the current file position, so rewind
+            # before unlocking the byte acquired at offset 0.
+            os.lseek(file_descriptor, 0, os.SEEK_SET)
             msvcrt.locking(file_descriptor, msvcrt.LK_UNLCK, 1)
         else:  # pragma: no cover - non-Windows hosts
             fcntl.flock(file_descriptor, fcntl.LOCK_UN)

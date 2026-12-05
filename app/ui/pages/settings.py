@@ -449,11 +449,16 @@ class SettingsPage(BasePage):
             self.setup_button.setEnabled(True)
             self._feedback(f"Setup failed: {error}", RED)
 
+        def cancelled() -> None:
+            self.setup_button.setEnabled(True)
+            self._feedback("Local AI setup cancelled.", AMBER)
+
         self.run_task(
             work,
             label="Local AI setup",
             on_done=done,
             on_failed=failed,
+            on_cancelled=cancelled,
             on_progress=lambda text: self._feedback(str(text), FAINT),
         )
 

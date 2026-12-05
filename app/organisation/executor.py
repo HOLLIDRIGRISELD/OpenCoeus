@@ -25,15 +25,27 @@ from app.domain.enums import ActionType
 from app.domain.models import OperationResult, PlannedAction
 from app.infrastructure.repositories.files import FileRepository
 from app.infrastructure.repositories.operations import OperationRepository
-from app.organisation.fsops import move_no_overwrite, verify_destination
+from app.organisation.fsops import (
+    move_no_overwrite,
+    recover_orphan_temporaries,
+    verify_destination,
+)
 from app.organisation.validator import PathGuard
 from app.processing.hashing import sha256_file
 from app.search.indexer import SearchIndexer
 
 logger = get_logger(__name__)
 
-_PATH_LOCKS: dict[str, threading.RLock] = {}
+_PATH_LOCKS: dict[str, "_PathLock"] = {}
 _PATH_LOCKS_GUARD = threading.Lock()
+
+
+class _PathLock:
+    __slots__ = ("lock", "users")
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.users = 0
 
 
 @contextlib.contextmanager
@@ -42,11 +54,25 @@ def path_lock(*paths: Path) -> Iterator[None]:
 
     keys = sorted({str(Path(path).resolve(strict=False)).lower() for path in paths})
     with _PATH_LOCKS_GUARD:
-        locks = [_PATH_LOCKS.setdefault(key, threading.RLock()) for key in keys]
-    with ExitStack() as stack:
-        for lock in locks:
-            stack.enter_context(lock)
-        yield
+        entries: list[tuple[str, _PathLock]] = []
+        for key in keys:
+            entry = _PATH_LOCKS.get(key)
+            if entry is None:
+                entry = _PathLock()
+                _PATH_LOCKS[key] = entry
+            entry.users += 1
+            entries.append((key, entry))
+    try:
+        with ExitStack() as stack:
+            for _, entry in entries:
+                stack.enter_context(entry.lock)
+            yield
+    finally:
+        with _PATH_LOCKS_GUARD:
+            for key, entry in entries:
+                entry.users -= 1
+                if entry.users == 0 and _PATH_LOCKS.get(key) is entry:
+                    del _PATH_LOCKS[key]
 
 
 @dataclass(slots=True)
@@ -116,6 +142,13 @@ class FileOperationExecutor:
         started = time.perf_counter()
         guard = PathGuard(root)
         total = len(actions)
+
+        directories = {Path(action.source_path).parent for action in actions}
+        directories.update(Path(action.destination_path).parent for action in actions)
+        if sources:
+            directories.update(path.parent for path in sources.values())
+        for directory in directories:
+            recover_orphan_temporaries(directory)
 
         for index, action in enumerate(actions, start=1):
             if cancel is not None:
@@ -342,6 +375,20 @@ class FileOperationExecutor:
                     self._indexer.index_file(action.file_id)
                 except Exception:
                     logger.exception("Could not refresh the search index for %s", action.new_name)
+            elif self._destination_confirmed(destination, original_hash):
+                # The rollback was refused but the destination still holds the
+                # exact bytes we moved, so the database must follow the file.
+                detail = f"The file could not be rolled back and remains at {destination}"
+                logger.warning("Operation %s: %s", operation_id, detail)
+                try:
+                    self._files.update_location(action.file_id, destination)
+                except Exception:
+                    logger.exception("Could not record the destination for %s", action.new_name)
+                try:
+                    self._indexer.index_file(action.file_id)
+                except Exception:
+                    logger.exception("Could not refresh the search index for %s", action.new_name)
+                self._operations.add_event(operation_id, "left_at_destination", detail)
             self._operations.fail_operation(operation_id, str(exc))
             self._mark_item(action, "failed")
             return (
@@ -370,6 +417,15 @@ class FileOperationExecutor:
             operation_id, "created_directory", f"Created folder {parent}"
         )
         return [parent]
+
+    @staticmethod
+    def _destination_confirmed(destination: Path, expected_hash: str | None) -> bool:
+        if not expected_hash or not destination.is_file():
+            return False
+        try:
+            return sha256_file(destination) == expected_hash
+        except OSError:
+            return False
 
     def _recover_after_failure(
         self, source: Path, destination: Path, expected_hash: str | None, operation_id: int

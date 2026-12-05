@@ -40,7 +40,7 @@ from app.infrastructure.models import (
     Suggestion,
     Tag,
 )
-from app.infrastructure.repositories._helpers import category_path_map
+from app.infrastructure.repositories._helpers import category_path_map, iter_chunks
 
 IDF_CORPUS_MAX_TEXTS = 2000
 
@@ -570,11 +570,15 @@ class AnalysisRepository:
         if not file_ids:
             return {}
         with self._db.session() as session:
-            rows = session.execute(
-                select(DocumentAnalysis.file_id, DocumentAnalysis.extra)
-                .where(DocumentAnalysis.file_id.in_(file_ids))
-                .order_by(DocumentAnalysis.id.desc())
-            ).all()
+            rows = []
+            for chunk in iter_chunks(file_ids):
+                rows.extend(
+                    session.execute(
+                        select(DocumentAnalysis.file_id, DocumentAnalysis.extra)
+                        .where(DocumentAnalysis.file_id.in_(chunk))
+                        .order_by(DocumentAnalysis.id.desc())
+                    ).all()
+                )
         result: dict[int, str] = {}
         for file_id, extra in rows:
             if file_id not in result and extra and extra.get("accepted_name"):

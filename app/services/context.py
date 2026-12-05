@@ -17,7 +17,7 @@ from pathlib import Path
 from app.core.config import AppConfig
 from app.core.constants import STATUS_ANALYSING, STATUS_PENDING_ANALYSIS, UNCLASSIFIED
 from app.core.exceptions import OperationConflictError
-from app.core.logging_config import configure_logging, get_logger
+from app.core.logging_config import configure_logging, get_logger, register_sensitive_path
 from app.core.process_lock import DATA_LOCK_NAME, ProcessLock
 from app.domain.enums import PlanStatus
 from app.infrastructure.database import Database
@@ -106,6 +106,7 @@ class AppContext:
             self.db.purge_session_data()
 
         self.settings = SettingsService(self.settings_repository, self.config)
+        register_sensitive_path(self.settings.organisation_root, "<library>")
         self.indexer = SearchIndexer(self.db)
         self.extractors = ExtractorRegistry()
         self.filename_validator = FilenameValidator()
@@ -259,6 +260,8 @@ class AppContext:
         problems = self.settings.update(values)
         if problems:
             return problems
+
+        register_sensitive_path(self.settings.organisation_root, "<library>")
 
         self.embeddings = EmbeddingEngine(
             self.settings.embedding_model,
