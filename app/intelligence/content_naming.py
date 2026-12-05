@@ -66,6 +66,7 @@ _GENERIC_ENTITIES = {
     "final", "flight", "inc", "invoice", "ltd", "llc", "local", "manual", "monthly",
     "new", "number", "payment", "plc", "please", "quarterly", "receipt", "report",
     "statement", "summary", "support", "technical", "terms", "total", "vendor",
+    "govdocs", "govdocs1", "sample", "dataset",
 }
 _GENERIC_PARENTS = {
     "attachments", "desktop", "documents", "downloads", "files", "inbox", "library",

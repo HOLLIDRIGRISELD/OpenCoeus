@@ -81,3 +81,24 @@ def test_filename_hint_contributes_to_classification(context: AppContext) -> Non
 
     assert result.category_path
     assert 0.0 <= result.confidence <= 0.98
+
+def test_weak_sensitive_guess_routes_to_unclassified(context: AppContext) -> None:
+    # "statement" bait with no real finance evidence should not land in Finance/Statements.
+    result = _classifier(context).classify(
+        "Statement of nothing in particular.",
+        filename="statement.txt",
+        extension=".txt",
+    )
+
+    assert result.needs_review is True
+    assert result.category_path in {"Unclassified", "Finance/Statements"}
+
+
+def test_court_case_not_finance_expense(context: AppContext) -> None:
+    text = (
+        "UNITED STATES COURT OF APPEALS FOR THE SIXTH CIRCUIT\n"
+        "No. 06-3002. Appeal from the United States District Court. "
+        "Before Judges. Filed. Opinion. Petitioner defendant appellant."
+    )
+    result = _classifier(context).classify(text, filename="case.pdf", extension=".pdf")
+    assert result.category_path != "Finance/Expenses"

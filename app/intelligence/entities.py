@@ -99,6 +99,7 @@ def is_source_code(filename: str, category_path: str | None = None) -> bool:
 _GENERIC_FILENAME_WORDS = {
     "scan", "img", "image", "photo", "document", "doc", "file", "new", "final", "copy",
     "draft", "version", "v", "untitled", "download", "attachment", "screenshot", "tmp",
+    "govdocs1", "govdocs", "microsoft", "word", "powerpoint", "excel",
 }
 
 _TITLE_MARKUP_START = re.compile(
@@ -122,6 +123,13 @@ _BOILERPLATE = re.compile(
     r"gnu (?:lesser )?general public license|apache license)",
     re.IGNORECASE,
 )
+_LOG_LINE = re.compile(
+    r"^(?:ok\b|error\b|warning\b|info\b|debug\b|traceback\b|updating job status\b|"
+    r"\d{4}-\d{2}-\d{2}[ t]|\[[^\]]+\]|pid\s*[:=])",
+    re.IGNORECASE,
+)
+_CORPUS_LABEL = re.compile(r"\b(?:govdocs\d*|sample\d+|dataset\d*)\b", re.IGNORECASE)
+_SOURCE_APP_TITLE = re.compile(r"^(?:microsoft\s+(?:word|powerpoint|excel)|adobe\s+acrobat)\b", re.IGNORECASE)
 _TITLE_SEPARATOR = re.compile(r"\s+[-–—|·]\s+")
 _GENERIC_TITLES = {
     "page not found",
@@ -251,19 +259,18 @@ def extract_document_type(text: str, category_path: str | None = None) -> str | 
 def normalise_title_candidate(raw: str) -> str:
     """Remove presentation markers while keeping the title's words intact."""
 
-    candidate = " ".join(raw.split())
-    candidate = re.sub(r"^[\s>*\-–—#`~_]+", "", candidate)
-    candidate = candidate.strip(" -–—|#*_`~\"'")
+    candidate = raw.replace("\ufffd", " ")
+    candidate = " ".join(candidate.split())
+    candidate = re.sub(r"^[\s>*\-#`~_]+", "", candidate)
+    candidate = candidate.strip(" -|#*_`~\"'")
     return candidate.rstrip(":")
 
 
 def is_usable_title(candidate: str, *, max_length: int = 100) -> bool:
     """Return whether a candidate reads like a document title.
 
-    The rule rejects syntax, markup, property lines, tabular rows, sentence
-    prose, licence boilerplate, greetings and generic labels that repeat across
-    unrelated files. It deliberately keeps the rule deterministic: no model call
-    and no library-wide query are involved.
+    Rejects syntax/markup/logs/boilerplate, corpus labels, source-app names,
+    all-caps headlines, and sentence fragments. Deterministic: no model/library.
     """
 
     if not 3 <= len(candidate) <= max_length or not candidate[0].isupper():
@@ -277,14 +284,22 @@ def is_usable_title(candidate: str, *, max_length: int = 100) -> bool:
         return False
     if _GREETING.match(candidate) or _BOILERPLATE.match(candidate):
         return False
+    if _LOG_LINE.match(candidate) or _CORPUS_LABEL.search(candidate) or _SOURCE_APP_TITLE.match(candidate):
+        return False
     if _TITLE_MARKUP_START.match(candidate) or _TITLE_PROPERTY.match(candidate):
         return False
     if any(token in candidate for token in ("=", ";", "{", "}", "<", ">", "\\", "|")):
         return False
     if candidate.count(",") >= 2 or candidate.count(":") >= 2:
         return False
+    letters = [c for c in candidate if c.isalpha()]
+    if len(letters) >= 8 and sum(c.isupper() for c in letters) / len(letters) > 0.9:
+        return False
     words = [word.lower() for word in re.findall(r"\b[^\W\d_]+\b", candidate, re.UNICODE)]
     if len(words) < 2 or not set(words) - _GENERIC_TITLE_WORDS:
+        return False
+    # sentence fragment / headline heuristic: too many words and looks like prose line
+    if len(words) > 12:
         return False
     return sum(character.isalpha() for character in candidate) >= 6
 
@@ -292,24 +307,31 @@ def is_usable_title(candidate: str, *, max_length: int = 100) -> bool:
 def clean_title_from_filename(filename: str) -> str:
     """Turn a poor filename into a readable fallback title.
 
-    This is only used when the document itself provides no usable title.
-    Short numeric prefixes are preserved because they often distinguish
-    otherwise identical files; long ID-like prefixes are stripped.
+    Preserves short numeric IDs; strips long IDs, corpus labels, source-app
+    residue, and generic words. Falls back to original stem when nothing useful.
     """
 
     stem = Path(filename).stem
+    # remove source-app boilerplate prefix
+    stem = re.sub(r"^(?:microsoft\s+(?:word|powerpoint|excel)\s*[-_ ]*)", "", stem, flags=re.IGNORECASE)
     stem = re.sub(r"[_\-]+", " ", stem)
     stem = re.sub(r"^\d{5,}", "", stem)
     stem = re.sub(r"\b(?:19|20)\d{2}[-_ ]?\d{0,2}[-_ ]?\d{0,2}\b", " ", stem)
     words = []
     for word in stem.split():
         cleaned = word.strip(".,;:()[]{}")
-        if cleaned.lower() in _GENERIC_FILENAME_WORDS:
+        lowered = cleaned.lower()
+        if not cleaned or lowered in _GENERIC_FILENAME_WORDS:
             continue
-        if cleaned:
-            words.append(cleaned)
+        if _CORPUS_LABEL.fullmatch(cleaned):
+            continue
+        words.append(cleaned)
     result = " ".join(words).strip()
-    return result[:120] if result else Path(filename).stem[:120]
+    if not result:
+        # keep short numeric/original id for traceability
+        raw = Path(filename).stem.strip()
+        result = raw[:120]
+    return result[:120]
 
 
 def extract_title(text: str, filename: str, metadata_title: str | None = None) -> tuple[str, bool]:

@@ -419,7 +419,7 @@
     }
   },
   "balances.xlsx": {
-    "category": "Finance/Statements",
+    "category": "Unclassified",
     "chunks": [
       [
         0,
@@ -820,11 +820,10 @@
     "fts": [
       "ad4a7001c10433a272aaef2d186d6c834039196bba3c08b550a311ccbead218b",
       "f57d930b38e55e55e7531e5da5d45a8e5326ac99850cf1e532c20ba57add620f",
-      "fa452be44ff1ba1f908ddcdc746aca55f3122597673fc3bbffba3a8f1a14c95e"
+      "9e3027380a6ccad3c9dd509bd733d71376fdf0d9c48c022684035acc4b2df615"
     ],
     "needs_review": true,
     "scores": {
-      "Business": 0.109,
       "Finance": 0.156,
       "Finance/Statements": 0.384,
       "Government/Reports": 0.171,
@@ -832,8 +831,8 @@
     },
     "status": "pending_review",
     "suggestions": {
-      "category": "Finance/Statements",
-      "destination": "Finance/Statements",
+      "category": "Unclassified",
+      "destination": "Unclassified",
       "filename": "balances.xlsx"
     }
   },
@@ -1256,7 +1255,7 @@
     }
   },
   "expenses.csv": {
-    "category": "Business/Reports",
+    "category": "Unclassified",
     "chunks": [
       [
         0,
@@ -1264,7 +1263,7 @@
         "aea5205b2bad135871369e3d494c1b620986108197da28aff89a9e24aba9e3c9"
       ]
     ],
-    "confidence": 0.23,
+    "confidence": 0.45,
     "content": "aea5205b2bad135871369e3d494c1b620986108197da28aff89a9e24aba9e3c9",
     "embeddings": [
       [
@@ -1657,20 +1656,19 @@
     "fts": [
       "be21ea5919239894cd462a739fc545f8c12742512527028204572e5a8f33f193",
       "aea5205b2bad135871369e3d494c1b620986108197da28aff89a9e24aba9e3c9",
-      "3142f8f2fb74f69ebb8c65d2c41986419f99d7799a7af485aa6f07e23f110c2a"
+      "127af852743ed290dd97665d25170727f1b83f8da614558f53b17593aada6619"
     ],
     "needs_review": true,
     "scores": {
       "Business/Contracts": 0.229,
       "Business/Reports": 0.258,
-      "Finance/Expenses": 0.15,
       "Finance/Invoices": 0.222,
       "Government/Reports": 0.178
     },
     "status": "pending_review",
     "suggestions": {
-      "category": "Business/Reports",
-      "destination": "Business/Reports",
+      "category": "Unclassified",
+      "destination": "Unclassified",
       "filename": "expenses.csv"
     }
   },
@@ -1683,7 +1681,7 @@
         "913fe1d138f2738b17c4aa4831c9e46fc134b607200a33131cf5104d3ed2bb63"
       ]
     ],
-    "confidence": 0.902,
+    "confidence": 0.923,
     "content": "913fe1d138f2738b17c4aa4831c9e46fc134b607200a33131cf5104d3ed2bb63",
     "embeddings": [
       [
@@ -2076,15 +2074,15 @@
     "fts": [
       "26a8b2e386f964cb74998d48605a2789a6375d4a4f107b7ca673acc7f7839b2a",
       "913fe1d138f2738b17c4aa4831c9e46fc134b607200a33131cf5104d3ed2bb63",
-      "49cf71511b44dfc85a37e6609c388b4154afb1c3911e796afe0a989e6d0e7f69"
+      "c49f365c4af825cf2461bfcfad1fbd384c6b6cd8c023e1c254296aec8d783ec2"
     ],
     "needs_review": false,
     "scores": {
       "Business/Contracts": 0.239,
-      "Finance/Expenses": 0.596,
+      "Finance/Expenses": 0.559,
       "Finance/Invoices": 1.0,
-      "Finance/Receipts": 0.493,
-      "Finance/Statements": 0.352
+      "Finance/Receipts": 0.456,
+      "Finance/Statements": 0.314
     },
     "status": "analysed",
     "suggestions": {
@@ -3333,14 +3331,14 @@
     "fts": [
       "ec54738c0c82453a1ce1631040ed5842450ccf2b9d3d1d5872cb711ae42228e4",
       "c604b9088b486668b2d6d4e3d67f99c420948f62d121ad2f14fa5198128411be",
-      "e7d857c71b0e14803e7029afe37ab07d6f78bee9008c2c3e8f504e03aefaf09b"
+      "2b96ee40fa5976b1819b012350a7e5e4690be42669ea2a4571a7ce07f4eec97a"
     ],
     "needs_review": false,
     "scores": {
       "Education/Lecture Notes": 0.266,
-      "Finance/Expenses": 0.338,
+      "Finance/Expenses": 0.3,
       "Finance/Invoices": 1.0,
-      "Finance/Statements": 0.279,
+      "Finance/Statements": 0.241,
       "Government/Reports": 0.125
     },
     "status": "analysed",

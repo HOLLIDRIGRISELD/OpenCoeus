@@ -410,16 +410,23 @@ class _SortItem(QTableWidgetItem):
     """
 
     sort_key: object | None = None
+    _comparing: bool = False
 
     def __lt__(self, other: QTableWidgetItem) -> bool:
-        left = self.sort_key
-        right = getattr(other, "sort_key", None)
-        if left is None or right is None:
-            return super().__lt__(other)
+        if self._comparing:
+            return False
+        self._comparing = True
         try:
-            return left < right  # type: ignore[operator]
-        except TypeError:
-            return str(left) < str(right)
+            left = self.sort_key
+            right = getattr(other, "sort_key", None)
+            if left is None or right is None:
+                return str(self.text()).casefold() < str(other.text()).casefold()
+            try:
+                return left < right  # type: ignore[operator]
+            except TypeError:
+                return str(left) < str(right)
+        finally:
+            self._comparing = False
 
 
 def set_cell(

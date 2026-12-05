@@ -358,3 +358,24 @@ def test_config_file_does_not_get_a_business_type_from_its_text() -> None:
 
     assert decision.applied is False
     assert "invoice" not in decision.filename.lower()
+
+def test_source_app_and_corpus_labels_not_used_as_title_name() -> None:
+    from app.intelligence.entities import clean_title_from_filename, is_usable_title
+    assert not is_usable_title("RECOMMENDED FOR FULL TEXT PUBLICATION")
+    assert not is_usable_title("UNITED STATES COURT OF APPEALS")
+    assert not is_usable_title("Microsoft Word Page1.doc")
+    assert not is_usable_title("Govdocs1 Contract")
+    cleaned = clean_title_from_filename("Microsoft Word Page1.doc.pdf")
+    assert "microsoft" not in cleaned.lower()
+    assert "word" not in cleaned.lower()
+
+
+def test_log_line_not_usable_title() -> None:
+    from app.intelligence.entities import is_usable_title
+    assert not is_usable_title("OK checking for rman files needed in Enstore")
+    assert not is_usable_title("Updating job status to jobDispatcher")
+
+
+def test_long_headline_not_usable_title() -> None:
+    from app.intelligence.entities import is_usable_title
+    assert not is_usable_title("SEASONALLY ADJUSTED ANNUAL RATE IN 1996 DOLLARS")

@@ -133,15 +133,15 @@ _RULES: dict[str, tuple[str, ...]] = {
 
 _TYPE_HINTS: dict[str, tuple[str, ...]] = {
     "Education": ("assignment", "lecture", "coursework", "university", "module", "semester", "exam"),
-    "Finance": ("invoice", "receipt", "statement", "payment", "bank", "balance", "transaction"),
-    "Business": ("contract", "client", "proposal", "meeting", "agreement", "company", "report"),
+    "Finance": ("invoice", "receipt", "bank statement", "account statement", "balance", "transaction"),
+    "Business": ("contract", "agreement", "proposal", "meeting minutes", "company"),
     "Technical": (
         "software", "api", "database", "system", "technical", "code", "server",
-        "documentation", "script", "web", "html",
+        "documentation", "script", "web page", "html",
     ),
     "Personal": (
-        "personal", "private", "passport", "cv", "resume", "travel",
-        "calendar", "event", "appointment", "schedule",
+        "passport", "curriculum vitae", "resume", "travel itinerary", "boarding pass",
+        "birthday", "family",
     ),
     "Government": ("government", "council", "public", "official", "department", "ministry"),
 }
@@ -298,7 +298,9 @@ class HybridClassifier:
             1 for keyword in _RULES.get(top_path, ()) if _contains(haystack, keyword)
         )
         has_content = bool((title or "").strip() or text.strip())
-        if (top_score < MIN_EVIDENCE_SCORE or not has_content) and direct_rule_hits < 1:
+        content_len = len((text or "").strip())
+        weak = top_score < MIN_EVIDENCE_SCORE or not has_content or (content_len < 80 and direct_rule_hits < 1)
+        if weak and direct_rule_hits < 1:
             return ClassificationResult(
                 primary_category="Unclassified",
                 secondary_category=None,
@@ -307,7 +309,7 @@ class HybridClassifier:
                 method="hybrid(insufficient_evidence)",
                 margin=margin,
                 tags=list(keywords[:5]) if keywords is not None else extract_keywords(text, limit=5),
-                evidence=["No category reached the minimum evidence threshold."],
+                evidence=["No category reached the minimum evidence threshold; routed to Unclassified for review."],
                 scores={path: round(score, 3) for path, score in ranked[:4]},
                 model_name=self.embeddings.model_name,
                 needs_review=True,
@@ -316,6 +318,28 @@ class HybridClassifier:
         confidence = confidence_from_evidence(
             top_score=top_score, margin=margin, rule_hits=rule_hits
         )
+        # strong guardrails: don't confidently place sensitive buckets on weak evidence
+        sensitive = {"Personal/Calendar", "Personal/Documents", "Finance/Expenses", "Finance/Statements"}
+        finance_amount_cues = ("amount", "balance", "account", "invoice", "receipt", "subtotal", "total due", "payment", "iban", "sort code", "transaction")
+        has_finance_cue = any(_contains(haystack, cue) for cue in finance_amount_cues)
+        if top_path in sensitive:
+            weak_sensitive = direct_rule_hits < 2 or (top_path.startswith("Finance/") and not has_finance_cue)
+            if weak_sensitive:
+                return ClassificationResult(
+                    primary_category="Unclassified",
+                    secondary_category=None,
+                    category_path="Unclassified",
+                    confidence=round(min(confidence, 0.45), 3),
+                    method="hybrid(guardrail_unclassified)",
+                    margin=margin,
+                    tags=list(keywords[:5]) if keywords is not None else extract_keywords(text, limit=5),
+                    evidence=[
+                        f"Top guess was {top_path} but evidence was weak/ambiguous; routed to Unclassified for review.",
+                    ],
+                    scores={path: round(score, 3) for path, score in ranked[:4]},
+                    model_name=self.embeddings.model_name,
+                    needs_review=True,
+                )
 
         primary, _, secondary = top_path.partition("/")
         evidence = self._evidence(
@@ -343,7 +367,7 @@ class HybridClassifier:
             evidence=evidence,
             scores={path: round(score, 3) for path, score in ranked[:5]},
             model_name=self.embeddings.model_name,
-            needs_review=confidence < self.review_threshold,
+            needs_review=confidence < self.review_threshold or direct_rule_hits < 1,
         )
 
     def _rule_score(self, category_path: str, haystack: str) -> float:

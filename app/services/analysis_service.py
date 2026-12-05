@@ -67,7 +67,7 @@ from app.intelligence.entities import (
 from app.intelligence.folder_recommender import FolderRecommender, existing_relative_folders
 from app.intelligence.keywords import extract_keywords
 from app.intelligence.llm import LLM_PROMPT_VERSION, LocalLLMClient, LocalLLMResult
-from app.intelligence.naming_engine import NamingEngine
+from app.intelligence.naming_engine import NamingEngine, _clean_phrase
 from app.intelligence.summarisation import extractive_summary
 from app.processing.chunking import chunk_text
 from app.processing.extractors import ExtractorRegistry
@@ -816,6 +816,28 @@ class AnalysisService:
                             folder.relative_destination = Path(decision.relative_folder)
                             folder.absolute_destination = root / folder.relative_destination
                             folder.explanation = f"{folder.explanation} Rule decision: content-naming."
+            # provenance: keep opaque original id visible when name was derived (not real title/manual)
+            original_stem = Path(filename).stem
+            safe_orig = _clean_phrase(original_stem)[:24].strip(" _-.")
+            opaque = len(original_stem) >= 8 and original_stem.isalnum() and any(c.isdigit() for c in original_stem)
+            if (naming.changed and opaque and not profile.title_supported and manual_name is None
+                    and safe_orig and len(safe_orig) >= 3
+                    and safe_orig.lower() not in {"document", "file", "untitled"}
+                    and safe_orig.lower() not in naming.suggested_name.lower()):
+                stem = Path(naming.suggested_name).stem
+                suf = Path(naming.suggested_name).suffix
+                if len(stem) <= 60:
+                    candidate = f"{stem} [{safe_orig}]{suf}"
+                    validated = self._naming.validator.validate(candidate, extension=extension)
+                    if validated.valid:
+                        final, warn = self._naming.validator.deduplicate(
+                            validated.filename,
+                            {n for n in destination_names if n.lower() != filename.lower()}
+                        )
+                        if warn:
+                            naming.warnings.append(warn)
+                        naming.suggested_name = final
+                        naming.changed = final.lower() != filename.lower()
             self._analyses.save_suggestions(
                 file_id,
                 naming,
@@ -988,6 +1010,16 @@ class AnalysisService:
             keywords = [part for part in str(record["name"]).replace("_", " ").split() if len(part) > 3][:5]
 
         filename = str(record["name"])
+        # guard: don't call non-code files "Source Code"
+        if classification.category_path == "Technical/Source Code" and not is_source_code(filename, None):
+            from pathlib import Path as _P
+            code_like = {'.py','.js','.ts','.tsx','.jsx','.java','.c','.cpp','.h','.cs','.go','.rs','.rb','.php','.ps1','.sh','.sql','.css','.scss','.vue','.svelte','.lua','.r','.ipynb'}
+            if _P(filename).suffix.lower() not in code_like:
+                classification.category_path = "Technical/Documentation"
+                classification.primary_category = "Technical"
+                classification.secondary_category = "Documentation"
+                classification.needs_review = True
+                classification.evidence.append("Downgraded from Technical/Source Code: file is not source code.")
         document_type = (
             None
             if is_source_code(filename, classification.category_path)

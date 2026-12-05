@@ -109,6 +109,10 @@ def _install(package_id: str) -> None:
     if completed.returncode != 0:
         output = (completed.stderr or completed.stdout).strip()
         reason = output or f"winget returned {completed.returncode}"
+        # winget returns "No available upgrade found"/"No newer package versions..." when already installed.
+        low = reason.lower()
+        if "no available upgrade" in low or "no newer package versions" in low or "found an existing package" in low:
+            return
         raise SetupError(
             f"Installing {package_id} failed:\n{' '.join(command)}\n{reason}"
         )

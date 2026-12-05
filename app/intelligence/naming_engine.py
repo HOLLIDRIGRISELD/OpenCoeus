@@ -130,6 +130,8 @@ class NamingEngine:
         original_path = Path(original_name)
         extension = extension or original_path.suffix
         fallback_title = clean_title_from_filename(original_name)
+        # Avoid source-app/corpus residue leaking into name; prefer document type / original id.
+        generic_stem = fallback_title.strip().lower() in {"", "document", "file", "untitled"}
         if profile.title_supported and profile.title:
             title = _clean_phrase(profile.title)
         elif _is_opaque_stem(original_path.stem):
@@ -137,10 +139,20 @@ class NamingEngine:
                 profile.document_type
                 or classification.secondary_category
                 or classification.primary_category
-                or fallback_title
+                or original_path.stem
+            )
+        elif generic_stem:
+            title = _clean_phrase(
+                profile.document_type
+                or classification.secondary_category
+                or original_path.stem
+                or "Document"
             )
         else:
             title = _clean_phrase(fallback_title)
+        # never keep absurdly long title; keep readable
+        if len(title) > 90:
+            title = title[:90].rsplit(" ", 1)[0].strip(" ._-") or title[:90]
         fields = {
             "title": title,
             "category": _clean_phrase(classification.primary_category),
