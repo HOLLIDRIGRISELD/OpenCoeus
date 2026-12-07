@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QGridLayout,
     QLabel,
+    QMenu,
     QMessageBox,
     QPushButton,
     QSplitter,
@@ -74,7 +75,7 @@ class RecommendationsPage(BasePage):
             "Return the files touched by the last accept, reject or edit to the review queue."
         )
         self.undo_button.clicked.connect(self._undo_last)
-        self.accept_all_button = QPushButton("Accept all")
+        self.accept_all_button = QPushButton("Accept all loaded")
         self.accept_all_button.clicked.connect(self._accept_all)
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(self.refresh)
@@ -119,11 +120,13 @@ class RecommendationsPage(BasePage):
             default_sort=(3, Qt.SortOrder.DescendingOrder),
         )
         self.suggestion_table.itemSelectionChanged.connect(self._selection_changed)
+        self.suggestion_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.suggestion_table.customContextMenuRequested.connect(self._table_menu)
         body.addWidget(self.suggestion_table, 1)
         self.suggestion_count = hint_label("")
         body.addWidget(self.suggestion_count)
         self.empty_state = EmptyState(
-            "Nothing to review", "Scan and analyse a folder to generate suggestions."
+            "Nothing to review", "Scan & Analyse a folder to generate suggestions."
         )
         self.empty_state.setVisible(False)
         body.addWidget(self.empty_state)
@@ -149,6 +152,7 @@ class RecommendationsPage(BasePage):
 
     def _build_review_panel(self) -> QWidget:
         card = Card("Review")
+        card.setProperty("surface", "plain")
         self.detail_browser = QTextBrowser()
         self.detail_browser.setMinimumHeight(180)
         card.add(self.detail_browser)
@@ -190,7 +194,7 @@ class RecommendationsPage(BasePage):
         card.add(self.form_status)
 
         actions = FlowLayout()
-        self.save_button = QPushButton("Save edits only")
+        self.save_button = QPushButton("Save edits")
         self.save_button.clicked.connect(self._save_edits)
         self.accept_button = QPushButton("Accept & save")
         self.accept_button.setProperty("primary", True)
@@ -306,7 +310,7 @@ class RecommendationsPage(BasePage):
             self.suggestion_count.setText(
                 f"{len(suggestions)} suggestion(s) awaiting a decision."
                 if suggestions
-                else "Nothing to review. Scan and analyse a folder to generate suggestions."
+                else "Nothing to review. Scan & Analyse a folder to generate suggestions."
             )
             self.accept_all_button.setText("Accept all")
         self.accept_all_button.setEnabled(bool(suggestions))
@@ -718,6 +722,25 @@ class RecommendationsPage(BasePage):
         if self._detail is None:
             return None
         return Path(str(getattr(self._detail, "path", "")))
+
+    def _table_menu(self, pos) -> None:  # type: ignore[no-untyped-def]
+        index = self.suggestion_table.indexAt(pos)
+        if index.isValid():
+            self.suggestion_table.selectRow(index.row())
+        menu = QMenu(self)
+        accept = menu.addAction("Accept & save")
+        reject = menu.addAction("Reject")
+        openf = menu.addAction("Open file")
+        reveal = menu.addAction("Reveal in folder")
+        chosen = menu.exec(self.suggestion_table.viewport().mapToGlobal(pos))
+        if chosen == accept:
+            self._accept()
+        elif chosen == reject:
+            self._reject()
+        elif chosen == openf:
+            self._open_file()
+        elif chosen == reveal:
+            self._reveal_file()
 
     def _open_file(self) -> None:
         path = self._detail_path()

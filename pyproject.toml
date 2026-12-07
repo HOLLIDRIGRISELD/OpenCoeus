@@ -25,7 +25,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ai = ["sentence-transformers>=2.7", "torch>=2.2"]
+ai = ["sentence-transformers>=2.7"]
 dev = ["pytest>=8.0", "ruff>=0.5"]
 
 [project.scripts]

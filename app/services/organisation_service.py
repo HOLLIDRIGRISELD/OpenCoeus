@@ -50,7 +50,6 @@ from app.organisation.executor import ExecutionReport, FileOperationExecutor
 from app.organisation.fsops import move_no_overwrite, verify_destination
 from app.organisation.planner import OrganisationPlanner, PlanDraft, PlanEntry, order_vacating_first
 from app.organisation.validator import PathGuard, path_key
-from app.processing.hashing import sha256_file
 from app.search.indexer import SearchIndexer
 from app.services.recommendation_service import RecommendationService
 from app.services.settings_service import SettingsService
@@ -441,28 +440,29 @@ class OrganisationService:
                 vacating.add(source_key)
         conflicts: dict[int, str | None] = {}
         claimed: set[str] = set()
-        for item in plan_items:
-            if item.status == "completed":
-                conflicts[item.id] = None
-            else:
-                source = held_sources.get(item.file_id, Path(item.source_path))
-                destination = Path(item.destination_path)
-                if path_key(source) == path_key(destination):
-                    conflict = None
+        with self._db.batch():
+            for item in plan_items:
+                if item.status == "completed":
+                    conflicts[item.id] = None
                 else:
-                    check = guard.check_destination(
-                        destination, source=source, occupied=claimed, vacating=vacating
-                    )
-                    claimed.add(path_key(destination))
-                    source_errors = [
-                        issue for issue in guard.check_source(source) if issue.is_error
-                    ]
-                    conflict = check.message or (
-                        source_errors[0].message if source_errors else None
-                    )
-                conflicts[item.id] = conflict
-            if conflicts[item.id] != item.conflict:
-                self._operations.update_item_conflict(item.id, conflicts[item.id])
+                    source = held_sources.get(item.file_id, Path(item.source_path))
+                    destination = Path(item.destination_path)
+                    if path_key(source) == path_key(destination):
+                        conflict = None
+                    else:
+                        check = guard.check_destination(
+                            destination, source=source, occupied=claimed, vacating=vacating
+                        )
+                        claimed.add(path_key(destination))
+                        source_errors = [
+                            issue for issue in guard.check_source(source) if issue.is_error
+                        ]
+                        conflict = check.message or (
+                            source_errors[0].message if source_errors else None
+                        )
+                    conflicts[item.id] = conflict
+                if conflicts[item.id] != item.conflict:
+                    self._operations.update_item_conflict(item.id, conflicts[item.id])
         return conflicts
 
     def execute_batch(
@@ -558,10 +558,10 @@ class OrganisationService:
             source = held_sources.get(item.file_id, Path(item.source_path))
             record = records.get(item.file_id, {})
             size = record.get("size")
-            expected = record.get("hash")
+            # Cheap pre-check only; content is verified once at the destination.
             if not source.is_file() or (
                 isinstance(size, int) and source.stat().st_size != size
-            ) or (expected and sha256_file(source) != expected):
+            ):
                 raise OSError(f"Source changed since it was scanned: {source}")
 
         if not self._operations.claim_plan(plan_id):
@@ -612,13 +612,15 @@ class OrganisationService:
                 operation_hashes[item.file_id] = expected
                 operation_ids_by_file[item.file_id] = operation_id
                 try:
-                    self._batches.record_item(batch_id, item.file_id, original, holding, final)
+                    # Durable breadcrumb before moving so a crash mid-move can be
+                    # recovered from the holding path; each group is one commit.
+                    with self._db.batch():
+                        self._batches.record_item(
+                            batch_id, item.file_id, original, holding, final
+                        )
+                        self._batches.set_state(batch_id, HELD)
                     move_no_overwrite(source, holding, expected_hash=expected)
                     self._batches.set_item_state(batch_id, item.file_id, HELD)
-                    self._batches.set_state(batch_id, HELD)
-                    ok, reason = verify_destination(holding, expected_hash=expected)
-                    if not ok:
-                        raise OSError(reason or "The staged file failed verification.")
                     final.parent.mkdir(parents=True, exist_ok=True)
                     move_no_overwrite(holding, final, expected_hash=expected)
                     ok, reason = verify_destination(
@@ -627,25 +629,27 @@ class OrganisationService:
                     )
                     if not ok:
                         raise OSError(reason or "The organised file failed verification.")
-                    self._batches.set_item_state(batch_id, item.file_id, COMPLETED)
-                    self._files.update_location(item.file_id, final)
-                    self._files.update_status(item.file_id, STATUS_ORGANISED)
-                    self._analyses.set_suggestion_status_for_file(
-                        item.file_id, SUGGESTION_APPLIED
-                    )
+                    with self._db.batch():
+                        self._batches.set_item_state(batch_id, item.file_id, COMPLETED)
+                        self._files.update_location(item.file_id, final)
+                        self._files.update_status(item.file_id, STATUS_ORGANISED)
+                        self._analyses.set_suggestion_status_for_file(
+                            item.file_id, SUGGESTION_APPLIED
+                        )
+                        self._operations.complete_operation(
+                            operation_id, destination_hash=expected
+                        )
+                        self._operations.set_item_status(item.id, "completed")
                     try:
                         self._indexer.index_file(item.file_id)
                     except Exception:
                         logger.exception("Could not refresh the search index for %s", final.name)
-                    self._operations.complete_operation(
-                        operation_id, destination_hash=expected
-                    )
-                    self._operations.set_item_status(item.id, "completed")
                     completed.append(item.file_id)
                 except Exception as exc:
                     failed.append(item.file_id)
-                    self._operations.fail_operation(operation_id, str(exc))
-                    self._operations.set_item_status(item.id, "failed")
+                    with self._db.batch():
+                        self._operations.fail_operation(operation_id, str(exc))
+                        self._operations.set_item_status(item.id, "failed")
                     raise
         except Exception as exc:
             final_state = FAILED

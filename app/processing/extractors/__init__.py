@@ -9,6 +9,7 @@ from app.domain.models import ExtractionResult
 from app.processing.extractors.base import BaseExtractor
 from app.processing.extractors.docx import DocxExtractor
 from app.processing.extractors.image import ImageExtractor
+from app.processing.extractors.media import AudioVideoExtractor
 from app.processing.extractors.pdf import PdfExtractor
 from app.processing.extractors.pptx import PptxExtractor
 from app.processing.extractors.text import TextExtractor
@@ -28,6 +29,7 @@ class ExtractorRegistry:
             XlsxExtractor(),
             TextExtractor(),
             ImageExtractor(enable_ocr=probe_tesseract().available),
+            AudioVideoExtractor(),
         ]
         self._by_format: dict[str, BaseExtractor] = {}
         for extractor in self._extractors:

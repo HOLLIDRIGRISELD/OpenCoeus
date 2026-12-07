@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLineEdit,
+    QMenu,
     QPushButton,
     QSplitter,
     QTextBrowser,
@@ -104,6 +105,7 @@ class FilesPage(BasePage):
         splitter.setChildrenCollapsible(False)
 
         table_card = Card("Library")
+        table_card.setProperty("surface", "plain")
         self.table = make_table(
             ["Name", "Category", "Status", "Size", "Modified"],
             stretch=0,
@@ -111,6 +113,8 @@ class FilesPage(BasePage):
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.doubleClicked.connect(lambda _index: self._open_selected())
         self.table.activated.connect(lambda _index: self._open_selected())
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._table_menu)
         self.table.setAccessibleName("Library files")
         table_card.add(self.table)
         self.empty_state = EmptyState(
@@ -121,6 +125,7 @@ class FilesPage(BasePage):
         splitter.addWidget(table_card)
 
         detail_card = Card("File detail")
+        detail_card.setProperty("surface", "plain")
         self.detail = QTextBrowser()
         self.detail.setOpenExternalLinks(False)
         detail_card.add(self.detail)
@@ -337,6 +342,22 @@ class FilesPage(BasePage):
             return None
         summary = self._summaries.get(self._current_id)
         return Path(summary.path) if summary is not None else None
+
+    def _table_menu(self, pos) -> None:  # type: ignore[no-untyped-def]
+        index = self.table.indexAt(pos)
+        if index.isValid():
+            self.table.selectRow(index.row())
+        menu = QMenu(self)
+        open_act = menu.addAction("Open")
+        reveal_act = menu.addAction("Reveal in folder")
+        analyse_act = menu.addAction("Analyse selected")
+        chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
+        if chosen == open_act:
+            self._open_selected()
+        elif chosen == reveal_act:
+            self._reveal_selected()
+        elif chosen == analyse_act:
+            self._analyse_selected()
 
     def _open_selected(self) -> None:
         path = self._path_for_selected()

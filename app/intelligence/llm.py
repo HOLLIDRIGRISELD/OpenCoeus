@@ -143,6 +143,7 @@ class LocalLLMClient:
         original_filename: str | None = None,
         relative_parent: str | None = None,
         existing_folders: list[str] | None = None,
+        context_hints: list[str] | None = None,
     ) -> LocalLLMResult | None:
         """Ask the model for a structured, context-aware description.
 
@@ -173,6 +174,7 @@ class LocalLLMClient:
                     self._untrusted_text(relative_parent or "(root)")[:200]
                 ),
                 "existing_folders": self._untrusted_text(folders)[:2000],
+                "context_hints": "\n".join(f"- {self._untrusted_text(h)[:200]}" for h in (context_hints or [])[:8]) or "(none)",
             },
         )
         output_schema = self._output_schema(categories)
@@ -303,6 +305,44 @@ class LocalLLMClient:
         )
         return pattern.sub(lambda match: str(values[match.group(0)[1:-1]]), template)
 
+    def classify_label(self, *, text: str, filename: str, allowed: list[str], timeout: float | None = None) -> dict[str, object] | None:
+        # Zero/few-shot structured label choice over allowed categories.
+        if not self.enabled or not text.strip() or not allowed:
+            return None
+        allowed_list = allowed[:120]
+        prompt = (
+            "Choose the single best category for this document. Use ONLY one value from allowed_categories. "
+            "If none fit, return category='Unclassified' and low confidence. "
+            "Return JSON with keys category, confidence (0-1 number), reason (short).\n"
+            f"allowed_categories: {json.dumps(allowed_list, ensure_ascii=False)}\n"
+            f"filename: {self._untrusted_text(filename)[:260]}\n"
+            "document_text:\n" + self._untrusted_text(text)[:_DOCUMENT_CHAR_LIMIT]
+        )
+        schema = {
+            "type": "object",
+            "properties": {"category": {"type": "string"}, "confidence": {"type": "number"}, "reason": {"type": "string"}},
+            "required": ["category", "confidence", "reason"],
+        }
+        payload = self._request(
+            "/api/generate",
+            {"model": self.model, "prompt": prompt, "stream": False, "think": False, "format": schema, "options": {"temperature": 0.0, "num_predict": 120}},
+            timeout=timeout,
+        )
+        raw = payload.get("response")
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        cat = str(data.get("category") or "").strip()
+        if not cat:
+            return None
+        confidence = min(1.0, max(0.0, self._to_float(data.get("confidence")) or 0.0))
+        return {"category": cat, "confidence": confidence, "reason": str(data.get("reason") or "")[:300]}
+
     @staticmethod
     def _parse_json(text: str) -> dict[str, object]:
         cleaned = text.strip()
@@ -319,6 +359,15 @@ class LocalLLMClient:
         if isinstance(value, str) and value.strip():
             return " ".join(value.split())[:limit]
         return None
+
+    @staticmethod
+    def _to_float(value: object) -> float | None:
+        if isinstance(value, bool):
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
 
     @staticmethod
     def _boolean(value: object) -> bool:

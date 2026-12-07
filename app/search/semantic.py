@@ -16,6 +16,7 @@ from app.infrastructure.repositories.analysis import AnalysisRepository
 from app.intelligence.embeddings import EmbeddingEngine
 
 SCORE_BATCH_SIZE = 2048
+MAX_CACHED_CHUNKS = 50_000
 
 
 class SemanticSearch:
@@ -24,6 +25,7 @@ class SemanticSearch:
     def __init__(self, analyses: AnalysisRepository, embeddings: EmbeddingEngine) -> None:
         self._analyses = analyses
         self._embeddings = embeddings
+        self._cache: tuple[str, int, int, np.ndarray, np.ndarray, list[str]] | None = None
 
     def search(
         self,
@@ -38,37 +40,12 @@ class SemanticSearch:
         if cancel is not None:
             cancel.raise_if_cancelled()
         query_vector = self._embeddings.encode_one(query)
-        best: dict[int, tuple[float, str]] = {}
-        batch_ids: list[int] = []
-        batch_vectors: list[np.ndarray] = []
-        batch_texts: list[str] = []
-
-        def flush() -> None:
-            if not batch_vectors:
-                return
-            scores = np.vstack(batch_vectors) @ query_vector
-            for file_id, score, text in zip(batch_ids, scores, batch_texts):
-                similarity = float(score)
-                current = best.get(file_id)
-                if current is None or similarity > current[0]:
-                    best[file_id] = (similarity, text)
-            batch_ids.clear()
-            batch_vectors.clear()
-            batch_texts.clear()
-
-        for file_id, vector, chunk_text in self._analyses.iter_embeddings(
-            self._embeddings.model_name
-        ):
-            if cancel is not None:
-                cancel.raise_if_cancelled()
-            if vector.shape != query_vector.shape:
-                continue
-            batch_ids.append(file_id)
-            batch_vectors.append(vector)
-            batch_texts.append(chunk_text)
-            if len(batch_ids) >= SCORE_BATCH_SIZE:
-                flush()
-        flush()
+        cached = self._cached_corpus(int(query_vector.shape[0]), cancel)
+        if cached is not None:
+            matrix, file_ids, texts = cached
+            best = self._best_matches(matrix @ query_vector, file_ids, texts)
+        else:
+            best = self._stream_matches(query_vector, cancel)
 
         ranked = sorted(best.items(), key=lambda item: item[1][0], reverse=True)
         top = ranked[: max(limit * 2, limit)]
@@ -99,6 +76,91 @@ class SemanticSearch:
             if len(hits) >= limit:
                 break
         return hits
+
+    def _cached_corpus(
+        self, dimension: int, cancel: CancellationToken | None
+    ) -> tuple[np.ndarray, np.ndarray, list[str]] | None:
+        """Decode all vectors once per model/change instead of once per query."""
+
+        model = self._embeddings.model_name
+        generation = self._analyses.embedding_generation
+        cache = self._cache
+        if (
+            cache is not None
+            and cache[0] == model
+            and cache[1] == generation
+            and cache[2] == dimension
+        ):
+            return cache[3], cache[4], cache[5]
+        if self._analyses.count_embeddings(model) > MAX_CACHED_CHUNKS:
+            # Keep queries on huge corpora streaming instead of pinning a large matrix.
+            self._cache = None
+            return None
+        ids: list[int] = []
+        vectors: list[np.ndarray] = []
+        texts: list[str] = []
+        for file_id, vector, chunk_text in self._analyses.iter_embeddings(model):
+            if cancel is not None:
+                cancel.raise_if_cancelled()
+            if vector.shape != (dimension,):
+                continue
+            ids.append(file_id)
+            vectors.append(vector)
+            texts.append(chunk_text)
+        if not vectors:
+            self._cache = None
+            return None
+        matrix = np.vstack(vectors).astype(np.float32, copy=False)
+        file_ids = np.asarray(ids, dtype=np.int64)
+        self._cache = (model, generation, dimension, matrix, file_ids, texts)
+        return matrix, file_ids, texts
+
+    @staticmethod
+    def _best_matches(
+        scores: np.ndarray,
+        file_ids: np.ndarray,
+        texts: list[str],
+        best: dict[int, tuple[float, str]] | None = None,
+    ) -> dict[int, tuple[float, str]]:
+        target = {} if best is None else best
+        for file_id, score, text in zip(file_ids, scores, texts, strict=True):
+            similarity = float(score)
+            current = target.get(int(file_id))
+            if current is None or similarity > current[0]:
+                target[int(file_id)] = (similarity, text)
+        return target
+
+    def _stream_matches(
+        self, query_vector: np.ndarray, cancel: CancellationToken | None
+    ) -> dict[int, tuple[float, str]]:
+        best: dict[int, tuple[float, str]] = {}
+        batch_ids: list[int] = []
+        batch_vectors: list[np.ndarray] = []
+        batch_texts: list[str] = []
+
+        def flush() -> None:
+            if not batch_vectors:
+                return
+            scores = np.vstack(batch_vectors) @ query_vector
+            self._best_matches(scores, np.asarray(batch_ids), batch_texts, best)
+            batch_ids.clear()
+            batch_vectors.clear()
+            batch_texts.clear()
+
+        for file_id, vector, chunk_text in self._analyses.iter_embeddings(
+            self._embeddings.model_name
+        ):
+            if cancel is not None:
+                cancel.raise_if_cancelled()
+            if vector.shape != query_vector.shape:
+                continue
+            batch_ids.append(file_id)
+            batch_vectors.append(vector)
+            batch_texts.append(chunk_text)
+            if len(batch_ids) >= SCORE_BATCH_SIZE:
+                flush()
+        flush()
+        return best
 
     def _paths(self, file_ids: Sequence[int]) -> dict[int, tuple[str, str]]:
         from sqlalchemy import select

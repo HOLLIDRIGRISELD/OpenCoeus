@@ -114,7 +114,8 @@ class SettingsPage(BasePage):
         self._settings_grid.setRowStretch(cap_row + 1, 1)
 
     def _build_organisation_card(self) -> Card:
-        card = Card("Organisation & naming", subtitle="where plans are resolved from")
+        card = Card("Organisation & naming", subtitle="Where plans are resolved and how files are named.")
+        card.setProperty("surface", "plain")
         form = QFormLayout()
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
@@ -151,7 +152,8 @@ class SettingsPage(BasePage):
         return card
 
     def _build_search_card(self) -> Card:
-        card = Card("Search", subtitle="Reciprocal Rank Fusion weights")
+        card = Card("Search", subtitle="Hybrid ranking weights (Reciprocal Rank Fusion).")
+        card.setProperty("surface", "plain")
         form = QFormLayout()
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
@@ -170,7 +172,8 @@ class SettingsPage(BasePage):
         return card
 
     def _build_models_card(self) -> Card:
-        card = Card("Local models", subtitle="required for context-aware organisation")
+        card = Card("Local models", subtitle="Required for context-aware organisation.")
+        card.setProperty("surface", "plain")
         form = QFormLayout()
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
@@ -202,7 +205,8 @@ class SettingsPage(BasePage):
         return card
 
     def _build_limits_card(self) -> Card:
-        card = Card("Limits & storage", subtitle="tune behaviour on large libraries")
+        card = Card("Limits & storage", subtitle="Tune behaviour for large libraries.")
+        card.setProperty("surface", "plain")
         form = QFormLayout()
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
@@ -222,7 +226,8 @@ class SettingsPage(BasePage):
         return card
 
     def _build_capabilities_card(self) -> Card:
-        card = Card("Capabilities", subtitle="what is available on this machine")
+        card = Card("Capabilities", subtitle="What is available on this machine.")
+        card.setProperty("surface", "plain")
         self.capability_table = make_table(
             ["Capability", "Status", "Detail"],
             stretch=2,

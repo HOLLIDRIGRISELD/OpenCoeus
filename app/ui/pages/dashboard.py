@@ -74,7 +74,7 @@ class DashboardPage(BasePage):
 
         self.onboarding_card = Card(
             "Getting started",
-            subtitle="four steps from a folder of files to an organised library",
+            subtitle="Four steps from scan to organised library.",
         )
         self.onboarding_steps = QLabel("")
         self.onboarding_steps.setWordWrap(True)
@@ -82,12 +82,16 @@ class DashboardPage(BasePage):
         self.onboarding_steps.setAccessibleName("Getting started checklist")
         self.onboarding_card.add(self.onboarding_steps)
         onboarding_actions = FlowLayout()
-        self.onboarding_button = QPushButton("Open Scan & analyse")
+        self.onboarding_button = QPushButton("Open Scan & Analyse")
         self.onboarding_button.setProperty("primary", True)
         self.onboarding_button.clicked.connect(
             lambda: self.navigate.emit(self._onboarding_target)
         )
+        self.hide_onboarding_button = QPushButton("Hide")
+        self.hide_onboarding_button.setProperty("flat", True)
+        self.hide_onboarding_button.clicked.connect(self._toggle_onboarding)
         onboarding_actions.addWidget(self.onboarding_button)
+        onboarding_actions.addWidget(self.hide_onboarding_button)
         self.onboarding_card.add_layout(onboarding_actions)
         layout.addWidget(self.onboarding_card)
 
@@ -154,11 +158,11 @@ class DashboardPage(BasePage):
         self._relayout_stats()
 
     def _relayout_stats(self) -> None:
-        """Wrap the six stat cards into 6/3/2/1 columns as space allows."""
+        """Wrap stat cards into responsive columns (max 4 for readability)."""
 
         width = self.width()
-        if width >= 1180:
-            columns = 6
+        if width >= 1120:
+            columns = 4
         elif width >= 820:
             columns = 3
         elif width >= 520:
@@ -193,17 +197,24 @@ class DashboardPage(BasePage):
         stats.duplicates = counts["duplicates"]
         stats.failed = counts["failed"]
         self.empty_hint.setVisible(stats.total_files == 0)
-        self.cards["total"].set_value(stats.total_files, format_size(stats.total_bytes))
+        total = stats.total_files
+        self.cards["total"].set_value(total, format_size(stats.total_bytes))
+        self.cards["total"].set_progress(1.0 if total else 0.0)
         analysed_pct = (
-            f"{stats.analysed * 100 / stats.total_files:.0f}% of library"
-            if stats.total_files
+            f"{stats.analysed * 100 / total:.0f}% of library"
+            if total
             else "no files yet"
         )
         self.cards["analysed"].set_value(stats.analysed, analysed_pct)
+        self.cards["analysed"].set_progress((stats.analysed / total) if total else 0.0)
         self.cards["review"].set_value(stats.pending_review, "needs a human decision")
+        self.cards["review"].set_progress((stats.pending_review / total) if total else 0.0)
         self.cards["organised"].set_value(stats.organised, "approved and applied")
+        self.cards["organised"].set_progress((stats.organised / total) if total else 0.0)
         self.cards["duplicates"].set_value(stats.duplicates, "identical SHA-256 groups")
+        self.cards["duplicates"].set_progress(min(1.0, stats.duplicates / 10) if stats.duplicates else 0.0)
         self.cards["failed"].set_value(stats.failed, "see logs for details")
+        self.cards["failed"].set_progress((stats.failed / total) if total else 0.0)
         self._render_onboarding(stats)
 
         if stats.total_files == 0:
@@ -258,6 +269,12 @@ class DashboardPage(BasePage):
 
         self._refresh_capabilities()
 
+    def _toggle_onboarding(self) -> None:
+        visible = self.onboarding_steps.isVisible()
+        self.onboarding_steps.setVisible(not visible)
+        self.onboarding_button.setVisible(not visible)
+        self.hide_onboarding_button.setText("Hide" if not visible else "Show")
+
     def _render_onboarding(self, stats: object) -> None:
         total = stats.total_files
         analysed_done = total > 0 and (
@@ -294,9 +311,13 @@ class DashboardPage(BasePage):
         if current is None:
             self._onboarding_target = "files"
             self.onboarding_button.setText("Browse your library")
+            self.hide_onboarding_button.setText("Dismiss")
+            self.onboarding_card.setVisible(False)
         else:
             self._onboarding_target = steps[current][2]
             self.onboarding_button.setText(steps[current][3])
+            self.hide_onboarding_button.setText("Hide")
+            self.onboarding_card.setVisible(True)
 
     def _refresh_capabilities(self) -> None:
         """Probe local capabilities off the GUI thread.

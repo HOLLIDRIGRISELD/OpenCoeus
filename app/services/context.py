@@ -192,6 +192,7 @@ class AppContext:
             feedback=self.feedback,
             model_name_provider=lambda: self.embeddings.model_name,
             on_feedback=self.invalidate_classifier,
+            db=self.db,
         )
         self.executor = FileOperationExecutor(self.files, self.operations, self.indexer)
         self.recovery_manager = RecoveryManager(

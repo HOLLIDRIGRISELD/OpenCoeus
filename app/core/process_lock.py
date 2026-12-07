@@ -21,44 +21,56 @@ APP_LOCK_NAME = "app.lock"
 
 
 class ProcessLock:
-    """Non-blocking advisory lock backed by one byte in a shared file."""
+    """Non-blocking advisory lock backed by one byte in a shared file.
+
+    Re-entrant for the thread that already holds it. A different thread in the
+    same process is a conflict, not a nested call, because the lock protects
+    shared filesystem state.
+    """
 
     _state_lock = threading.Lock()
-    _active: dict[str, tuple[BinaryIO, int]] = {}
+    _thread_locks: dict[str, threading.Lock] = {}
+    _local = threading.local()
 
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
+
+    def _depths(self) -> dict[str, int]:
+        depths: dict[str, int] | None = getattr(self._local, "depths", None)
+        if depths is None:
+            depths = {}
+            self._local.depths = depths
+        return depths
 
     @contextmanager
     def locked(self) -> Iterator[None]:
         """Hold the lock for the duration of the context, or fail immediately."""
 
         key = os.path.abspath(os.fspath(self._path))
-        with self._state_lock:
-            active = self._active.get(key)
-            if active is not None:
-                handle, depth = active
-                self._active[key] = (handle, depth + 1)
-                nested = True
-            else:
-                nested = False
-
-        if nested:
+        depths = self._depths()
+        if depths.get(key, 0):
+            depths[key] += 1
             try:
                 yield
             finally:
-                with self._state_lock:
-                    handle, depth = self._active[key]
-                    if depth <= 1:
-                        self._active.pop(key, None)
-                    else:
-                        self._active[key] = (handle, depth - 1)
+                depths[key] -= 1
+                if depths[key] == 0:
+                    depths.pop(key, None)
             return
 
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        handle = self._path.open("a+b")
+        with self._state_lock:
+            thread_lock = self._thread_locks.setdefault(key, threading.Lock())
+        if not thread_lock.acquire(blocking=False):
+            raise OperationConflictError(
+                "Another OpenCoeus process is using this data. Wait and try again.",
+                user_message="Another OpenCoeus process is using this data. Wait and try again.",
+            )
+
+        handle: BinaryIO | None = None
         acquired = False
         try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            handle = self._path.open("a+b")
             handle.seek(0)
             try:
                 self._acquire(handle.fileno())
@@ -72,20 +84,21 @@ class ProcessLock:
             if handle.tell() == 0:
                 handle.write(b"0")
                 handle.flush()
-            with self._state_lock:
-                self._active[key] = (handle, 1)
+            depths[key] = 1
             try:
                 yield
             finally:
-                with self._state_lock:
-                    self._active.pop(key, None)
-                self._release(handle.fileno())
-                acquired = False
-        finally:
-            if acquired:
+                depths.pop(key, None)
                 with suppress(OSError):
                     self._release(handle.fileno())
-            handle.close()
+                acquired = False
+        finally:
+            if handle is not None:
+                if acquired:
+                    with suppress(OSError):
+                        self._release(handle.fileno())
+                handle.close()
+            thread_lock.release()
 
     @staticmethod
     def _acquire(file_descriptor: int) -> None:

@@ -30,6 +30,26 @@ class HashMismatchError(OSError):
     """The copied file content does not match the source."""
 
 
+def _fsync_directory(directory: Path) -> None:
+    """Flush a directory entry so a new name survives a power loss.
+
+    Windows cannot open a directory for fsync, so the call is a no-op there.
+    """
+
+    if os.name == "nt":
+        return
+    try:
+        descriptor = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
 def reserve_path(path: Path) -> None:
     """Atomically claim ``path``.
 
@@ -117,11 +137,16 @@ def recover_orphan_temporaries(directory: Path) -> int:
         if match is None or not candidate.is_file():
             continue
         original = candidate.with_name(match.group(1))
-        if original.exists():
+        # Reserve the name atomically: another process may create it between a
+        # check and the rename, and this helper must never overwrite.
+        try:
+            reserve_path(original)
+        except OperationConflictError:
             continue
         try:
             os.replace(candidate, original)
         except OSError as exc:
+            release_path(original)
             logger.warning("Could not recover interrupted rename %s: %s", candidate, exc)
             continue
         recovered += 1
@@ -182,6 +207,9 @@ def move_no_overwrite(
                 raise HashMismatchError(
                     f"Copied content of {destination.name} does not match the source."
                 )
+        # The new name must be durable before the source is removed, otherwise a
+        # crash between the two leaves neither name on disk.
+        _fsync_directory(destination.parent)
         source.unlink()
     except BaseException:
         release_path(destination)

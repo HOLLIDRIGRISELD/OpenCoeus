@@ -504,20 +504,96 @@ def cmd_manifest(args: argparse.Namespace, ctx: AppContext) -> int:
     output = Path(args.output).expanduser()
     yes = getattr(args, "yes", False)
     output.parent.mkdir(parents=True, exist_ok=True)
-    rows = ctx.files.manifest_rows()
+    rows = list(ctx.files.manifest_rows())
     try:
         handle = output.open("w" if yes else "x", encoding="utf-8", newline="")
     except FileExistsError:
         print(f"Manifest already exists: {output}. Pass --yes to overwrite.", file=sys.stderr)
         return 1
+    left_behind = []
     with handle:
         writer = csv.DictWriter(handle, fieldnames=list(MANIFEST_FIELDS))
         writer.writeheader()
-        count = 0
         for row in rows:
             writer.writerow(dataclasses.asdict(row))
-            count += 1
-    print(f"Wrote {count} row(s) to {output}")
+            # explicit left-behind/unsupported reason
+            if row.status != "organised":
+                reason = row.status
+                if row.status == "unsupported":
+                    reason = "unsupported_format"
+                elif row.status == "failed":
+                    reason = "analysis_or_processing_failed"
+                elif row.status == "unavailable":
+                    reason = "file_missing_or_unavailable"
+                elif row.status in {"discovered", "extracted"}:
+                    reason = "not_analysed_yet"
+                elif row.status == "pending_review":
+                    reason = "pending_human_review"
+                elif row.status == "analysed":
+                    reason = "analysed_not_approved_or_executed"
+                elif row.status == "organised":
+                    reason = ""
+                else:
+                    reason = row.status or "unknown"
+                if reason:
+                    left_behind.append({"path": row.path, "status": row.status, "reason": reason, "last_planned_action": row.last_planned_action, "last_operation_status": row.last_operation_status})
+    print(f"Wrote {len(rows)} row(s) to {output}")
+    if left_behind:
+        report_path = output.with_name(output.stem + ".left-behind.json")
+        report_path.write_text(json.dumps(left_behind, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(f"Left-behind report: {report_path} ({len(left_behind)} file(s))")
+    # global cross-destination dedup report (by hash)
+    dup_groups = []
+    dup_fn = getattr(ctx, "duplicates", None)
+    if callable(dup_fn):
+        for g in dup_fn():
+            paths = [str(item.get("path") or "") for item in g.files]
+            dup_groups.append({"sha256": g.sha256, "count": g.count, "wasted_bytes": g.wasted_bytes, "paths": paths, "action": "review_duplicates_no_auto_delete"})
+    if dup_groups:
+        dup_path = output.with_name(output.stem + ".duplicates.json")
+        dup_path.write_text(json.dumps(dup_groups, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(f"Duplicate report: {dup_path} ({len(dup_groups)} group(s))")
+    return 0
+
+
+def cmd_watch(args: argparse.Namespace, ctx: AppContext) -> int:
+    root = Path(args.path).expanduser() if args.path else ctx.settings.organisation_root
+    if root is None:
+        print("No watch root. Pass a path or set organisation root.", file=sys.stderr)
+        return 1
+    from app.services.watch_service import WatchService
+    options = ctx.scanning.scan_options()
+    svc = WatchService(root, excluded_names=set(options.excluded_directory_names))
+    print(f"Watching {root} (poll={args.interval}s debounce={args.debounce}s). Ctrl+C to stop.")
+    def on_events(events):
+        changed = [e.path for e in events if e.kind in {"created", "modified"}]
+        if not changed:
+            return
+        # queue into review pipeline only: scan root then analyse pending (no execute)
+        report = ctx.scanning.scan(root, compute_hashes=not args.no_hash)
+        print(f"scan: {report.discovered} discovered, {report.created} new")
+        if args.analyse:
+            ar = ctx.analysis.analyse_pending(limit=args.limit)
+            print(f"analyse: {ar.summary()} pending_review={ar.pending_review}")
+    try:
+        svc.watch(interval=args.interval, debounce=args.debounce, max_cycles=args.cycles, on_events=on_events)
+    except KeyboardInterrupt:
+        print("Stopped.")
+    return 0
+
+
+def cmd_clusters(args: argparse.Namespace, ctx: AppContext) -> int:
+    groups = ctx.analysis.cluster_uncategorized(k=args.k)
+    if args.json:
+        _print_json(groups)
+        return 0
+    if not groups:
+        print("No clusters (need analysed docs with vectors).")
+        return 0
+    for g in groups:
+        print(f"cluster {g['cluster']}: {g['count']} file(s)")
+        for item in g['items'][:10]:
+            print(f"  - {item['name']}")
     return 0
 
 
@@ -647,6 +723,21 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("path", nargs="?", default="OpenCoeus-Demo")
     demo.add_argument("--scan", action="store_true", help="Scan and analyse immediately.")
     demo.set_defaults(handler=cmd_demo)
+
+    watch = sub.add_parser("watch", help="Watch a folder and queue changed files for review (no auto-move).")
+    watch.add_argument("path", nargs="?")
+    watch.add_argument("--interval", type=float, default=2.0)
+    watch.add_argument("--debounce", type=float, default=1.0)
+    watch.add_argument("--cycles", type=int, default=None, help="Stop after N poll cycles (for tests).")
+    watch.add_argument("--limit", type=int, default=None)
+    watch.add_argument("--no-hash", action="store_true")
+    watch.add_argument("--analyse", action="store_true", help="Analyse pending after each change batch.")
+    watch.set_defaults(handler=cmd_watch)
+
+    clusters = sub.add_parser("clusters", help="Group analysed docs by embedding similarity (no auto-move).")
+    clusters.add_argument("-k", type=int, default=8)
+    clusters.add_argument("--json", action="store_true")
+    clusters.set_defaults(handler=cmd_clusters)
 
     return parser
 

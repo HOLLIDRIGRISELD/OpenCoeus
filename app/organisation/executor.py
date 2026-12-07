@@ -36,7 +36,7 @@ from app.search.indexer import SearchIndexer
 
 logger = get_logger(__name__)
 
-_PATH_LOCKS: dict[str, "_PathLock"] = {}
+_PATH_LOCKS: dict[str, _PathLock] = {}
 _PATH_LOCKS_GUARD = threading.Lock()
 
 

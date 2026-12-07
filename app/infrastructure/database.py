@@ -109,13 +109,24 @@ class Database:
             cursor.close()
 
     @contextmanager
+    def _session_guard(self) -> Iterator[None]:
+        # A file-backed database has one connection per session, so WAL allows
+        # readers and writers to run concurrently. The in-memory test database
+        # shares a single connection (StaticPool) and still needs serialisation.
+        if self._is_memory:
+            with self._lock:
+                yield
+        else:
+            yield
+
+    @contextmanager
     def session(self) -> Iterator[Session]:
         """Provide a transactional session scope.
 
         Commits on success, rolls back on failure, always closes.
         """
 
-        with self._lock:
+        with self._session_guard():
             shared = self._batch.get()
             if shared is not None:
                 if shared.in_nested_transaction():
@@ -138,7 +149,7 @@ class Database:
     def batch(self) -> Iterator[Session]:
         """Share one transaction across every repository call in a scope."""
 
-        with self._lock:
+        with self._session_guard():
             shared = self._batch.get()
             if shared is not None:
                 yield shared

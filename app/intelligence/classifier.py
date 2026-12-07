@@ -229,6 +229,8 @@ class HybridClassifier:
         title: str | None = None,
         document_vector: np.ndarray | None = None,
         keywords: Sequence[str] | None = None,
+        centroid_scores: dict[str, float] | None = None,
+        knn_scores: dict[str, float] | None = None,
     ) -> ClassificationResult:
         """Classify a document from its text and filename.
 
@@ -273,6 +275,16 @@ class HybridClassifier:
         }
 
         feedback_boosts = {path: 0.0 for path in rule_scores}
+        centroid_norm = {path: 0.0 for path in rule_scores}
+        knn_norm = {path: 0.0 for path in rule_scores}
+        if centroid_scores:
+            for path, score in centroid_scores.items():
+                if path in centroid_norm:
+                    centroid_norm[path] = max(0.0, min(1.0, float(score)))
+        if knn_scores:
+            for path, score in knn_scores.items():
+                if path in knn_norm:
+                    knn_norm[path] = max(0.0, min(1.0, float(score)))
         if document_vector.shape == (self.embeddings.dimension,):
             for path, vector in self._feedback_vectors:
                 similarity = max(0.0, float(np.dot(document_vector, vector)))
@@ -285,13 +297,28 @@ class HybridClassifier:
                 self.rule_weight * rule_norm[path]
                 + self.semantic_weight * semantic_norm[path]
                 + feedback_boosts[path]
+                + 0.20 * centroid_norm[path]
+                + 0.20 * knn_norm[path]
             )
             for path in rule_scores
         }
+        # strong centroid/kNN routing override when evidence is clear
+        route_best = None
+        route_score = 0.0
+        for path in rule_scores:
+            s = max(centroid_norm.get(path, 0.0), knn_norm.get(path, 0.0))
+            if s > route_score:
+                route_best, route_score = path, s
         ranked = sorted(combined.items(), key=lambda item: item[1], reverse=True)
         top_path, top_score = ranked[0]
         second_score = ranked[1][1] if len(ranked) > 1 else 0.0
         margin = max(0.0, top_score - second_score)
+        if route_best and route_score >= 0.75:
+            # ensure route_best is competitive
+            top_path, top_score = route_best, max(top_score, route_score)
+            ranked = sorted(combined.items(), key=lambda item: (item[0] == route_best, item[1]), reverse=True)
+            second_score = ranked[1][1] if len(ranked) > 1 else 0.0
+            margin = max(margin, route_score - second_score)
 
         rule_hits = rule_scores[top_path]
         direct_rule_hits = sum(
@@ -299,8 +326,11 @@ class HybridClassifier:
         )
         has_content = bool((title or "").strip() or text.strip())
         content_len = len((text or "").strip())
+        centroid_hit = float(centroid_norm.get(top_path, 0.0))
+        knn_hit = float(knn_norm.get(top_path, 0.0))
+        strong_route = centroid_hit >= 0.75 or knn_hit >= 0.75 or feedback_boosts.get(top_path, 0.0) >= 0.2
         weak = top_score < MIN_EVIDENCE_SCORE or not has_content or (content_len < 80 and direct_rule_hits < 1)
-        if weak and direct_rule_hits < 1:
+        if weak and direct_rule_hits < 1 and not strong_route:
             return ClassificationResult(
                 primary_category="Unclassified",
                 secondary_category=None,
@@ -322,8 +352,9 @@ class HybridClassifier:
         sensitive = {"Personal/Calendar", "Personal/Documents", "Finance/Expenses", "Finance/Statements"}
         finance_amount_cues = ("amount", "balance", "account", "invoice", "receipt", "subtotal", "total due", "payment", "iban", "sort code", "transaction")
         has_finance_cue = any(_contains(haystack, cue) for cue in finance_amount_cues)
+
         if top_path in sensitive:
-            weak_sensitive = direct_rule_hits < 2 or (top_path.startswith("Finance/") and not has_finance_cue)
+            weak_sensitive = (direct_rule_hits < 2 or (top_path.startswith("Finance/") and not has_finance_cue)) and not strong_route
             if weak_sensitive:
                 return ClassificationResult(
                     primary_category="Unclassified",
@@ -345,6 +376,10 @@ class HybridClassifier:
         evidence = self._evidence(
             top_path, rule_scores, semantic_scores, haystack, feedback_boosts
         )
+        if centroid_hit >= 0.75:
+            evidence.insert(0, f"Centroid routing matched {top_path} ({centroid_hit:.2f}).")
+        if knn_hit >= 0.75:
+            evidence.insert(0, f"kNN routing matched {top_path} ({knn_hit:.2f}).")
         tags = list(keywords[:7]) if keywords is not None else extract_keywords(text, limit=7)
         for label in (secondary, primary):
             if label and label not in tags:
@@ -367,7 +402,7 @@ class HybridClassifier:
             evidence=evidence,
             scores={path: round(score, 3) for path, score in ranked[:5]},
             model_name=self.embeddings.model_name,
-            needs_review=confidence < self.review_threshold or direct_rule_hits < 1,
+            needs_review=(confidence < self.review_threshold or direct_rule_hits < 1) and not strong_route,
         )
 
     def _rule_score(self, category_path: str, haystack: str) -> float:

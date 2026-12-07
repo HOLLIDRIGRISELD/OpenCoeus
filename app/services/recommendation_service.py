@@ -12,6 +12,7 @@ automatic pipeline would reject.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,7 @@ from app.core.constants import (
 from app.core.exceptions import InvalidRecommendationError
 from app.core.logging_config import get_logger
 from app.domain.models import SuggestionView
+from app.infrastructure.database import Database
 from app.infrastructure.repositories.analysis import AnalysisRepository
 from app.infrastructure.repositories.feedback import FeedbackRepository
 from app.infrastructure.repositories.files import FileRepository
@@ -110,6 +112,7 @@ class RecommendationService:
         feedback: FeedbackRepository | None = None,
         model_name_provider: Callable[[], str] | None = None,
         on_feedback: Callable[[], None] | None = None,
+        db: Database | None = None,
     ) -> None:
         self._files = files
         self._analyses = analyses
@@ -118,6 +121,7 @@ class RecommendationService:
         self._feedback = feedback
         self._model_name_provider = model_name_provider
         self._on_feedback = on_feedback
+        self._db = db
 
     def pending(self, *, limit: int = 500) -> list[SuggestionView]:
         """Return filename suggestions awaiting review, best first."""
@@ -191,10 +195,16 @@ class RecommendationService:
 
     def accept_many(self, file_ids: list[int]) -> int:
         accepted = 0
-        for file_id in dict.fromkeys(file_ids):
-            self.accept(file_id)
-            accepted += 1
+        with self._batch_scope():
+            for file_id in dict.fromkeys(file_ids):
+                self.accept(file_id)
+                accepted += 1
         return accepted
+
+    def _batch_scope(self):
+        if self._db is None:
+            return contextlib.nullcontext()
+        return self._db.batch()
 
     def reject(self, file_id: int, *, reason: str | None = None) -> None:
         """Reject the suggestions and keep the file for a manual decision."""
@@ -310,11 +320,22 @@ class RecommendationService:
         category_path = category_path.strip().strip("/") or UNCLASSIFIED
         if ".." in Path(category_path).parts:
             raise InvalidRecommendationError("The category path is not valid.")
+        record = self._files.get_record(file_id)
         self._analyses.override_category(
             file_id,
             category_path,
             note=f"Category manually changed to {category_path} by the user.",
         )
+        # context memory: remember human-confirmed mapping
+        try:
+            name = str((record or {}).get("name") or "")
+            ext = Path(name).suffix.lower()
+            if ext:
+                self._analyses.record_context_memory(kind="extension_category", key=ext, value=category_path, meta={"file_id": file_id})
+            if name:
+                self._analyses.record_context_memory(kind="filename_category", key=name.lower()[:255], value=category_path, meta={"file_id": file_id})
+        except Exception:
+            pass
         if self._feedback is not None and self._model_name_provider is not None:
             try:
                 model_name = self._model_name_provider()

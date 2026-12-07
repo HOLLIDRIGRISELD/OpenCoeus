@@ -25,14 +25,16 @@ TIFF_MAGICS = (b"II*\x00", b"MM\x00*")
 TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".log", ".json", ".xml", ".yaml", ".yml"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tif", ".tiff"}
 VECTOR_IMAGE_EXTENSIONS = {".eps", ".svg"}
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
 
 
 def inspect_format(path: Path, extension: str | None = None) -> str:
     """Return a normalised format name.
 
     Possible values: ``pdf``, ``docx``, ``pptx``, ``xlsx``, ``image``,
-    ``vector-image`` (EPS/SVG), ``text``, ``ole`` (legacy Office), ``zip``,
-    ``unknown``.
+    ``vector-image`` (EPS/SVG), ``audio``, ``video``, ``text``, ``ole``
+    (legacy Office), ``zip``, ``unknown``.
     """
 
     suffix = (extension or path.suffix).lower()
@@ -52,6 +54,10 @@ def inspect_format(path: Path, extension: str | None = None) -> str:
         return "ole"
     if header.startswith(EPS_MAGIC) or suffix in VECTOR_IMAGE_EXTENSIONS:
         return "vector-image"
+    if suffix in AUDIO_EXTENSIONS:
+        return "audio"
+    if suffix in VIDEO_EXTENSIONS:
+        return "video"
     if suffix in IMAGE_EXTENSIONS:
         return "unknown"
     if suffix in TEXT_EXTENSIONS:

@@ -41,7 +41,7 @@ RESTORE_DRAIN_MS = 5000
 
 NAVIGATION: tuple[tuple[str, str, str, str], ...] = (
     ("dashboard", "Overview", "Overview", "The state of your library at a glance."),
-    ("scanner", "Scan & analyse", "Scan & analyse", "Discover files and run the local analysis pipeline."),
+    ("scanner", "Scan & Analyse", "Scan & Analyse", "Discover files and run the local analysis pipeline."),
     ("files", "Library", "Library", "Browse and inspect every indexed file."),
     ("recommendations", "Review", "Review", "Approve, edit or reject proposed names and folders."),
     ("planner", "Planner", "Planner", "Preview and apply approved changes safely."),
@@ -213,12 +213,25 @@ class MainWindow(QMainWindow):
             button.setAccessibleName(f"{label} page")
             button.setToolTip(f"{label} (Ctrl+{index})")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setMinimumHeight(36)
             button.clicked.connect(lambda _checked=False, target=key: self.navigate(target))
             self.nav_group.addButton(button)
             self.nav_buttons[key] = button
             layout.addWidget(button)
 
         layout.addStretch(1)
+        footer = QWidget()
+        footer_layout = QVBoxLayout(footer)
+        footer_layout.setContentsMargins(10, 8, 10, 0)
+        footer_layout.setSpacing(2)
+        version = QLabel(f"v{APP_VERSION}")
+        version.setProperty("role", "hint")
+        local = QLabel("Local-first. No data leaves this machine.")
+        local.setProperty("role", "hint")
+        local.setWordWrap(True)
+        footer_layout.addWidget(version)
+        footer_layout.addWidget(local)
+        layout.addWidget(footer)
         return sidebar
 
     def _build_header(self) -> QWidget:

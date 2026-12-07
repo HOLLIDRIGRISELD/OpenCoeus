@@ -11,7 +11,7 @@ from pathlib import Path
 
 _CONFIGURED = False
 _FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s"
-_LOG_FILTER: "_SensitivePathFilter | None" = None
+_LOG_FILTER: _SensitivePathFilter | None = None
 _DRIVE_PREFIX = re.compile(r"(?i)\b[A-Z]:\\")
 _UNC_PREFIX = re.compile(r"\\\\[^\\\s]+\\[^\\\s]+\\")
 

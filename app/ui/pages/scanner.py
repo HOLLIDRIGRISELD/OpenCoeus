@@ -40,14 +40,14 @@ class ScannerPage(BasePage):
     def _build(self) -> None:
         layout = scrollable_page(self)
 
-        scan_card = Card("1 · Choose a folder", subtitle="scanning never modifies your files")
+        scan_card = Card("Choose a folder", subtitle="Scanning never modifies your files.")
         path_row = QHBoxLayout()
         self.path_edit = LineEdit()
         self.path_edit.setPlaceholderText("/home/you/Documents or C:\\Users\\you\\Documents")
         self.path_edit.setAccessibleName("Folder to scan")
         self.path_edit.returnPressed.connect(self.start_scan)
         path_row.addWidget(self.path_edit, 1)
-        browse = QPushButton("Browse…")
+        browse = QPushButton("Browse...")
         browse.clicked.connect(self._browse)
         path_row.addWidget(browse)
         scan_card.add_layout(path_row)
@@ -68,7 +68,7 @@ class ScannerPage(BasePage):
         self.scan_button = QPushButton("Start scan")
         self.scan_button.setProperty("primary", True)
         self.scan_button.clicked.connect(self.start_scan)
-        self.scan_analyse_button = QPushButton("Scan and analyse")
+        self.scan_analyse_button = QPushButton("Start scan & analyse")
         self.scan_analyse_button.setToolTip("Scan the folder, then analyse pending files automatically.")
         self.scan_analyse_button.clicked.connect(self.start_scan_and_analyse)
         self.scan_cancel = QPushButton("Cancel")
@@ -86,12 +86,12 @@ class ScannerPage(BasePage):
         self.scan_progress.setFixedHeight(8)
         self.scan_progress.setAccessibleName("Scan progress")
         scan_card.add(self.scan_progress)
-        self.scan_status = muted_label("Idle. The root of the most recent scan is used for folder recommendations.")
+        self.scan_status = muted_label("Idle. The most recent scan root is used for folder recommendations.")
         self.scan_status.setAccessibleName("Scan status")
         scan_card.add(self.scan_status)
         layout.addWidget(scan_card)
 
-        analyse_card = Card("2 · Analyse the library", subtitle="extract → classify → recommend")
+        analyse_card = Card("Analyse library", subtitle="Extract, classify, and recommend. No files are moved.")
         analyse_card.add(
             hint_label(
                 "Analysis reads document text, creates embeddings and proposes a filename and folder. "

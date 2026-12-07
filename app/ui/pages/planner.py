@@ -76,8 +76,7 @@ class PlannerPage(BasePage):
 
         body.addWidget(
             hint_label(
-                "A preview is read-only. Saving it creates a draft plan; nothing moves until "
-                "you load the plan and approve execution."
+                "Preview is read-only. Saving creates a draft plan. Nothing moves until you approve and execute."
             )
         )
         counts = FlowLayout(spacing=18)
@@ -108,7 +107,7 @@ class PlannerPage(BasePage):
         )
         body.addWidget(self.preview_table, 1)
         self.empty_state = EmptyState(
-            "Nothing to preview", "Scan and analyse files, then review suggestions."
+            "Nothing to preview", "Scan & Analyse files, then review suggestions."
         )
         self.empty_state.setVisible(False)
         body.addWidget(self.empty_state)
@@ -116,6 +115,9 @@ class PlannerPage(BasePage):
         buttons = QHBoxLayout()
         self.rebuild_button = QPushButton("Rebuild preview")
         self.rebuild_button.clicked.connect(self.refresh)
+        self.clusters_button = QPushButton("Show clusters")
+        self.clusters_button.setToolTip("Group analysed docs by embedding similarity (no moves).")
+        self.clusters_button.clicked.connect(self._show_clusters)
         self.preview_limit = QSpinBox()
         self.preview_limit.setRange(1, 5000)
         self.preview_limit.setValue(500)
@@ -125,10 +127,11 @@ class PlannerPage(BasePage):
             "Maximum suggestions used for the preview and the saved plan. "
             "Large values take longer to rebuild."
         )
-        self.save_button = QPushButton("Save as draft plan")
+        self.save_button = QPushButton("Save draft plan")
         self.save_button.setProperty("primary", True)
         self.save_button.clicked.connect(self._save_plan)
         buttons.addWidget(self.rebuild_button)
+        buttons.addWidget(self.clusters_button)
         buttons.addWidget(muted_label("Preview limit"))
         buttons.addWidget(self.preview_limit)
         buttons.addStretch(1)
@@ -178,7 +181,7 @@ class PlannerPage(BasePage):
             "Clear this selection and rebuild a preview from the current pending suggestions."
         )
         self.new_plan_button.clicked.connect(self._new_plan)
-        self.approve_button = QPushButton("Approve plan")
+        self.approve_button = QPushButton("Approve for execution")
         self.approve_button.clicked.connect(self._approve_plan)
         self.execute_button = QPushButton("Execute approved plan…")
         self.execute_button.setProperty("primary", True)
@@ -375,6 +378,28 @@ class PlannerPage(BasePage):
         self._current_plan_id = int(raw)
         self._load_plan(self._current_plan_id)
 
+
+    def _show_clusters(self) -> None:
+        try:
+            rows = self.ctx.analysis.cluster_uncategorized()
+        except Exception as exc:
+            self.message.emit(f"Could not build clusters: {exc}")
+            return
+        if not rows:
+            QMessageBox.information(self, "Clusters", "No analysed, unorganised files available for clustering.")
+            return
+        lines = ["<h3 style='margin-top:0'>Suggested clusters (review only)</h3>",
+                 f"<p style='color:{MUTED}'>Groups by embedding similarity. No files moved or deleted.</p>"]
+        for c in rows:
+            label = html.escape(str(c.get('label') or f"Cluster {c.get('cluster_id')}"))
+            members = c.get('members') or []
+            lines.append(f"<p><b>{label}</b> <span style='color:{MUTED}'>({len(members)} files)</span></p><ul>")
+            for m in members[:8]:
+                lines.append(f"<li>{html.escape(str(m.get('name') or m.get('path') or 'file'))}</li>")
+            if len(members) > 8:
+                lines.append(f"<li style='color:{MUTED}'>... +{len(members)-8} more</li>")
+            lines.append("</ul>")
+        QMessageBox.information(self, "Clusters", "".join(lines))
     def _load_plan(self, plan_id: int) -> None:
         self.plan_items_table.setRowCount(0)
         self.report_browser.setHtml(

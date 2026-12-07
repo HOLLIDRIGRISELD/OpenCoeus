@@ -23,7 +23,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.ui.theme import AMBER, FAINT, MUTED, SLATE_800, TEXT, status_badge_style
+from app.ui.theme import (
+    AMBER,
+    FAINT,
+    MUTED,
+    TEXT,
+    confidence_pill_style,
+    status_badge_style,
+)
 
 
 def format_size(size: int | None) -> str:
@@ -95,29 +102,62 @@ class Card(QFrame):
         self.body.addLayout(layout)
 
 
+class _SparkBar(QFrame):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._ratio = 0.0
+        self.setFixedHeight(3)
+        self.setStyleSheet("background: rgba(255,255,255,0.06); border: none; border-radius: 2px;")
+        self._fill = QFrame(self)
+        self._fill.setStyleSheet("background: rgba(20,184,166,0.75); border: none; border-radius: 2px;")
+        self._fill.setGeometry(0, 0, 0, 3)
+
+    def set_ratio(self, ratio: float) -> None:
+        self._ratio = max(0.0, min(1.0, float(ratio)))
+        self._sync()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._sync()
+
+    def _sync(self) -> None:
+        self._fill.setGeometry(0, 0, int(self.width() * self._ratio), 3)
+
+
 class StatCard(Card):
     """A large number with a caption used on the dashboard."""
 
     def __init__(self, caption: str, value: str = "0", hint: str = "") -> None:
         super().__init__()
         self.setMinimumHeight(104)
-        self.body.setSpacing(4)
+        self.body.setSpacing(6)
+        self.caption_label = QLabel(caption.upper())
+        self.caption_label.setProperty("role", "sectionLabel")
+        self.caption_label.setWordWrap(True)
         self.value_label = QLabel(value)
         self.value_label.setProperty("role", "stat")
-        self.caption_label = QLabel(caption)
-        self.caption_label.setProperty("role", "muted")
-        self.caption_label.setWordWrap(True)
         self.hint_label = QLabel(hint)
         self.hint_label.setProperty("role", "hint")
         self.hint_label.setWordWrap(True)
-        self.body.addWidget(self.value_label)
+        self.spark = _SparkBar()
+        self.spark.setVisible(False)
         self.body.addWidget(self.caption_label)
+        self.body.addWidget(self.value_label)
         self.body.addWidget(self.hint_label)
+        self.body.addWidget(self.spark)
+        self.body.addStretch(1)
 
     def set_value(self, value: int | str, hint: str | None = None) -> None:
         self.value_label.setText(str(value))
         if hint is not None:
             self.hint_label.setText(hint)
+
+    def set_progress(self, ratio: float | None) -> None:
+        if ratio is None:
+            self.spark.setVisible(False)
+            return
+        self.spark.setVisible(True)
+        self.spark.set_ratio(ratio)
 
 
 class ScrollContent(QWidget):
@@ -259,6 +299,20 @@ class Badge(QLabel):
     def set_status(self, status: str) -> None:
         self.setText(status.replace("_", " "))
         self.setStyleSheet(status_badge_style(status))
+
+
+class ConfidencePill(QLabel):
+    """Small confidence indicator with soft tint."""
+
+    def __init__(self, confidence: float | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.set_confidence(confidence)
+
+    def set_confidence(self, confidence: float | None) -> None:
+        self.setText(format_percent(confidence))
+        self.setStyleSheet(confidence_pill_style(confidence))
 
 
 _STATE_STORE: QSettings | None = None
@@ -440,6 +494,7 @@ def set_cell(
     data: object | None = None,
     bold: bool = False,
     sort_key: object | None = None,
+    align: str | None = None,
 ) -> QTableWidgetItem:
     display = "" if text is None else str(text)
     item = _SortItem(display)
@@ -450,7 +505,13 @@ def set_cell(
         item.setForeground(QColor(color))
     if tooltip:
         item.setToolTip(tooltip)
-    elif len(display) > 40:
+    if align == "right":
+        item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    elif align == "center":
+        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter)
+    else:
+        item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    if not tooltip and len(display) > 40:
         item.setToolTip(display)
     if data is not None:
         item.setData(Qt.ItemDataRole.UserRole, data)
@@ -497,6 +558,12 @@ def muted_label(text: str = "") -> QLabel:
     return label
 
 
+def section_label(text: str) -> QLabel:
+    label = QLabel(text.upper())
+    label.setProperty("role", "sectionLabel")
+    return label
+
+
 def add_actions(layout: QVBoxLayout, *widgets: QWidget) -> QHBoxLayout:
     row = QHBoxLayout()
     row.addStretch(1)
@@ -528,8 +595,8 @@ class EmptyState(QWidget):
 
 def separator() -> QFrame:
     line = QFrame()
+    line.setProperty("divider", True)
     line.setFrameShape(QFrame.Shape.HLine)
-    line.setStyleSheet(f"background: {SLATE_800}; border: none; max-height: 1px;")
     line.setFixedHeight(1)
     return line
 

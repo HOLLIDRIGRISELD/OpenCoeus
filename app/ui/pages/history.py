@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -91,6 +92,8 @@ class HistoryPage(BasePage):
             default_sort=(5, Qt.SortOrder.DescendingOrder),
         )
         self.operation_table.itemSelectionChanged.connect(self._selection_changed)
+        self.operation_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.operation_table.customContextMenuRequested.connect(self._table_menu)
         operations_card.add(self.operation_table)
         self.operation_hint = hint_label("")
         operations_card.add(self.operation_hint)
@@ -253,6 +256,17 @@ class HistoryPage(BasePage):
             set_cell(self.backup_table, row, 2, format_datetime(backup.created_at))
         if not backups:
             self.message.emit("No backups yet; create one before organising a large library.")
+
+    def _table_menu(self, pos) -> None:  # type: ignore[no-untyped-def]
+        index = self.operation_table.indexAt(pos)
+        if index.isValid():
+            self.operation_table.selectRow(index.row())
+        menu = QMenu(self)
+        undo = menu.addAction("Undo selected")
+        undo.setEnabled(self.undo_button.isEnabled())
+        chosen = menu.exec(self.operation_table.viewport().mapToGlobal(pos))
+        if chosen == undo:
+            self._undo_selected()
 
     def _selection_changed(self) -> None:
         raw = selected_data(self.operation_table)

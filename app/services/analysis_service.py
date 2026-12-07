@@ -120,6 +120,16 @@ class AnalysisSettings:
 
 
 @dataclass(slots=True)
+class _ClassificationContext:
+    """Review evidence loaded once per analysis run instead of per file."""
+
+    centroids: dict[str, np.ndarray]
+    feedback: list[tuple[str, np.ndarray]]
+    context_memory: dict[str, dict[str, str]]
+    allowed_categories: list[str]
+
+
+@dataclass(slots=True)
 class AnalysisOutcome:
     """Result of analysing a single file."""
 
@@ -238,6 +248,16 @@ class AnalysisService:
         cache_signature = batch_settings.cache_signature(self._analysis_cache is not None)
         category_map = self._analyses.category_map()
         category_paths = sorted(category_map.values())
+        # Build review evidence on the first classified file, not before the
+        # loop: touching the embedding backend here would fit the hashing-IDF
+        # corpus before any document text exists, changing every stored vector.
+        context_holder: list[_ClassificationContext] = []
+
+        def classification_context() -> _ClassificationContext:
+            if not context_holder:
+                context_holder.append(self._classification_context())
+            return context_holder[0]
+
         queue: deque[tuple[int, Future[PreparedExtraction] | None, int]] = deque()
         seen_hashes: set[str] = set()
         duplicate_candidates: set[int] = set()
@@ -279,6 +299,7 @@ class AnalysisService:
                     cache_keys=cache_keys,
                     duplicate_sources=duplicate_sources,
                     duplicate_candidates=duplicate_candidates,
+                    classification_context=classification_context,
                 )
             except Exception as exc:
                 logger.exception("Unexpected analysis failure for file %s", file_id)
@@ -386,6 +407,7 @@ class AnalysisService:
         cache_keys: set[str] | None = None,
         duplicate_sources: Mapping[int, int] | None = None,
         duplicate_candidates: set[int] | None = None,
+        classification_context: Callable[[], _ClassificationContext] | None = None,
     ) -> AnalysisOutcome:
         snapshot = settings if settings is not None else self._batch_settings()
         manual_name = (
@@ -412,6 +434,7 @@ class AnalysisService:
             cache_keys=cache_keys,
             duplicate_sources=duplicate_sources,
             duplicate_candidates=duplicate_candidates,
+            classification_context=classification_context,
         )
 
     def _analyse_file(
@@ -434,6 +457,7 @@ class AnalysisService:
         cache_keys: set[str] | None = None,
         duplicate_sources: Mapping[int, int] | None = None,
         duplicate_candidates: set[int] | None = None,
+        classification_context: Callable[[], _ClassificationContext] | None = None,
     ) -> AnalysisOutcome:
         snapshot = settings if settings is not None else self._batch_settings()
         record = record if record is not None else self._files.get_record(file_id)
@@ -529,6 +553,7 @@ class AnalysisService:
                 self._analyses.save_extraction(file_id, extraction, chunks)
             classification = ClassificationResult(**payload["classification"])
             cache_payload_classification = payload["classification"]
+            document_vector = None
             keywords = extract_keywords(extraction.text, limit=8)
             profile = self._build_profile(file_id, record, extraction, classification, keywords)
         else:
@@ -548,7 +573,11 @@ class AnalysisService:
             document_vector = mean_vector(chunk_vectors) if chunk_vectors else None
             keywords = extract_keywords(extraction.text, limit=8)
             classification = self._classify(
-                extraction.text, record, document_vector=document_vector, keywords=keywords
+                extraction.text,
+                record,
+                document_vector=document_vector,
+                keywords=keywords,
+                context=classification_context() if classification_context else None,
             )
             cache_payload_classification = asdict(classification)
             profile = self._build_profile(file_id, record, extraction, classification, keywords)
@@ -675,12 +704,19 @@ class AnalysisService:
                         file_id, self._embeddings.model_name, chunk_vectors
                     )
                 self._files.update_status(file_id, STATUS_ANALYSING)
+                doc_vector = None
+                if document_vector is not None:
+                    try:
+                        doc_vector = [float(x) for x in np.asarray(document_vector, dtype=np.float32).reshape(-1)[:512]]
+                    except Exception:
+                        doc_vector = None
                 self._analyses.save_analysis(
                     file_id,
                     profile,
                     final_classification,
                     rule_decision=rule_decision,
                     accepted_name=manual_name,
+                    doc_vector=doc_vector,
                 )
                 self._analyses.save_suggestions(
                     file_id,
@@ -964,6 +1000,31 @@ class AnalysisService:
             logger.warning("Embedding failed for file %s: %s", file_id, exc)
             return []
 
+    def _classification_context(self) -> _ClassificationContext:
+        """Load review evidence once per run instead of once per file."""
+
+        model_name = self._embeddings.backend.name
+        try:
+            centroids = self._analyses.category_centroids(model_name=model_name)
+        except Exception:
+            centroids = {}
+        try:
+            feedback = self._analyses.feedback_vectors(model_name=model_name)
+        except Exception:
+            feedback = []
+        memory: dict[str, dict[str, str]] = {}
+        allowed: list[str] = []
+        try:
+            for kind in ("extension_category", "filename_category"):
+                memory[kind] = {
+                    str(row.get("key") or ""): str(row.get("value") or "").strip()
+                    for row in self._analyses.context_memory(kind=kind, limit=100)
+                }
+            allowed = list(self._analyses.category_descriptions().keys())
+        except Exception:
+            pass
+        return _ClassificationContext(centroids, feedback, memory, allowed)
+
     def _classify(
         self,
         text: str,
@@ -971,17 +1032,77 @@ class AnalysisService:
         *,
         document_vector: np.ndarray | None = None,
         keywords: list[str] | None = None,
+        context: _ClassificationContext | None = None,
     ) -> ClassificationResult:
         try:
             classifier = self._classifier_provider()
-            return classifier.classify(
+            if context is None:
+                context = self._classification_context()
+            centroid_scores: dict[str, float] = {}
+            knn_scores: dict[str, float] = {}
+            if document_vector is not None:
+                try:
+                    q = np.asarray(document_vector, dtype=np.float32).reshape(-1)
+                    nrm = float(np.linalg.norm(q))
+                    qn = q / nrm if nrm > 0 else q
+                    for path, c in context.centroids.items():
+                        cv = np.asarray(c, dtype=np.float32).reshape(-1)
+                        cn = float(np.linalg.norm(cv))
+                        centroid_scores[path] = float(np.dot(qn, cv / cn)) if cn > 0 else 0.0
+                    if context.feedback:
+                        scored: dict[str, list[float]] = {}
+                        for path, vec in context.feedback:
+                            vv = np.asarray(vec, dtype=np.float32).reshape(-1)
+                            vn = float(np.linalg.norm(vv))
+                            sim = float(np.dot(qn, vv / vn)) if vn > 0 else 0.0
+                            scored.setdefault(path, []).append(sim)
+                        for path, sims in scored.items():
+                            sims.sort(reverse=True)
+                            knn_scores[path] = sum(sims[:3]) / min(3, len(sims))
+                except Exception:
+                    centroid_scores, knn_scores = {}, {}
+            # context memory prior (human-confirmed extension/name -> category)
+            ext = str(record.get("extension") or "").lower()
+            name = str(record.get("name") or "").lower()[:255]
+            for kind, key in (("extension_category", ext), ("filename_category", name)):
+                if not key:
+                    continue
+                path = context.context_memory.get(kind, {}).get(key, "")
+                if path:
+                    centroid_scores[path] = max(centroid_scores.get(path, 0.0), 0.85)
+            result = classifier.classify(
                 text,
                 filename=str(record["name"]),
                 extension=str(record["extension"] or ""),
                 title=str(record["title"]) if record["title"] else None,
                 document_vector=document_vector,
                 keywords=keywords,
+                centroid_scores=centroid_scores or None,
+                knn_scores=knn_scores or None,
             )
+            # zero/few-shot LLM label assist when uncertain and LLM available
+            if result.needs_review and self._llm_available_with_backoff():
+                try:
+                    allowed = context.allowed_categories
+                    llm_pick = self._llm.classify_label(
+                        text=text[:4000],
+                        filename=str(record["name"]),
+                        allowed=allowed,
+                    )
+                    if llm_pick and llm_pick.get("category") in set(allowed):
+                        conf = float(llm_pick.get("confidence", 0.0) or 0.0)
+                        if conf >= 0.72:
+                            result.category_path = str(llm_pick["category"])
+                            parts = result.category_path.split("/", 1)
+                            result.primary_category = parts[0]
+                            result.secondary_category = parts[1] if len(parts) > 1 else None
+                            result.confidence = max(result.confidence, conf)
+                            result.method = f"{result.method}+llm_zero_shot"
+                            result.needs_review = conf < 0.8
+                            result.evidence.append("Local LLM zero/few-shot classification applied (structured label).")
+                except Exception:
+                    pass
+            return result
         except Exception as exc:
             logger.exception("Classifier unavailable")
             return ClassificationResult(
@@ -994,6 +1115,32 @@ class AnalysisService:
                 needs_review=True,
             )
 
+
+    def cluster_uncategorized(self, *, k: int = 8) -> list[dict[str, object]]:
+        """Group analysed documents by embedding similarity (no auto-move)."""
+        from app.intelligence.clustering import cluster_documents
+        rows = []
+        with self._db.session() as session:
+            from sqlalchemy import select
+
+            from app.infrastructure.models import DocumentAnalysis, File
+            q = (
+                select(File.id, File.current_name, File.current_path, DocumentAnalysis.extra)
+                .join(DocumentAnalysis, DocumentAnalysis.file_id == File.id)
+                .where(DocumentAnalysis.analysis_status == "completed")
+            )
+            for fid, name, path, extra in session.execute(q).all():
+                dv = (extra or {}).get("doc_vector") if isinstance(extra, dict) else None
+                if isinstance(dv, list) and dv:
+                    rows.append({"file_id": fid, "name": name, "path": path, "vector": dv})
+        if len(rows) < 2:
+            return []
+        vectors = [np.asarray(r["vector"], dtype=np.float32) for r in rows]
+        labels = cluster_documents(vectors, k=min(k, len(rows)))
+        groups: dict[int, list[dict[str, object]]] = {}
+        for row, label in zip(rows, labels, strict=False):
+            groups.setdefault(int(label), []).append({"file_id": row["file_id"], "name": row["name"], "path": row["path"]})
+        return [{"cluster": i, "count": len(items), "items": items[:50]} for i, items in sorted(groups.items())]
     def _build_profile(
         self,
         file_id: int,
@@ -1104,6 +1251,21 @@ class AnalysisService:
                 context_kwargs["relative_parent"] = relative_parent
             if existing_folders is not None:
                 context_kwargs["existing_folders"] = existing_folders
+            # context-memory hints (human-confirmed decisions)
+            hints = []
+            try:
+                ext = (extension or (Path(filename).suffix if filename else "") or "").lower()
+                name = (filename or "").lower()[:255]
+                for kind, key, label in (("extension_category", ext, "ext"), ("filename_category", name, "name")):
+                    if not key:
+                        continue
+                    for row in self._analyses.context_memory(kind=kind, limit=20):
+                        if str(row.get("key") or "") == key:
+                            hints.append(f"{label} {key} -> {row.get('value')}")
+            except Exception:
+                pass
+            if hints:
+                context_kwargs["context_hints"] = hints
             fetched = self._llm.analyze_document(text, categories, **context_kwargs)
             if fetched is None:
                 self._llm_failed_at = time.monotonic()

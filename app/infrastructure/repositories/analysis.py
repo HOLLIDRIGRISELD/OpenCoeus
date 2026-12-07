@@ -29,6 +29,8 @@ from app.domain.models import (
 from app.infrastructure.database import Database
 from app.infrastructure.models import (
     Category,
+    ClassificationFeedback,
+    ContextMemory,
     DocumentAnalysis,
     DocumentChunkRecord,
     DocumentContent,
@@ -77,10 +79,42 @@ def limit_embedding_corpus(
 
 
 class AnalysisRepository:
+    @staticmethod
+    def _coerce_vector(vector: object) -> list[float]:
+        if isinstance(vector, list):
+            try:
+                return [float(x) for x in vector]
+            except Exception:
+                return []
+        return []
+
     """Persists the output of extraction, classification and recommendation."""
 
     def __init__(self, db: Database) -> None:
         self._db = db
+        self._embedding_generation = 0
+
+    @property
+    def embedding_generation(self) -> int:
+        """Bumped whenever stored vectors change, so caches can be invalidated."""
+
+        return self._embedding_generation
+
+    def count_embeddings(self, model_name: str) -> int:
+        """Return the number of stored vectors for a model (fast estimate)."""
+
+        with self._db.session() as session:
+            blobs = session.scalar(
+                select(func.count())
+                .select_from(EmbeddingBlob)
+                .where(EmbeddingBlob.model_name == model_name)
+            )
+            legacy = session.scalar(
+                select(func.count())
+                .select_from(Embedding)
+                .where(Embedding.model_name == model_name)
+            )
+        return int(blobs or 0) + int(legacy or 0)
 
     def ensure_category(self, path: str, *, description: str | None = None) -> int:
         """Return the id for ``path`` (e.g. ``Education/Assignments``), creating it."""
@@ -256,6 +290,83 @@ class AnalysisRepository:
                 for record in records
             ]
 
+
+    def feedback_vectors(self, *, model_name: str) -> list[tuple[str, np.ndarray]]:
+        with self._db.session() as session:
+            rows = session.execute(
+                select(ClassificationFeedback.category_path, ClassificationFeedback.dimension, ClassificationFeedback.vector)
+                .where(ClassificationFeedback.model_name == model_name)
+            ).all()
+        samples: list[tuple[str, np.ndarray]] = []
+        for path, dimension, vector in rows:
+            values = self._coerce_vector(vector)
+            if not values or dimension <= 0:
+                continue
+            samples.append((path, np.asarray(values[:dimension], dtype=np.float32).reshape(-1)))
+        return samples
+
+    def record_context_memory(self, *, kind: str, key: str, value: str, meta: dict[str, object] | None = None) -> None:
+        key = key.strip()[:255]
+        value = value.strip()
+        if not key or not value:
+            return
+        with self._db.session() as session:
+            row = session.execute(select(ContextMemory).where(ContextMemory.kind == kind, ContextMemory.key == key)).scalar_one_or_none()
+            if row is None:
+                session.add(ContextMemory(kind=kind, key=key, value=value[:4000], meta=dict(meta or {})))
+            else:
+                row.value = value[:4000]
+                row.meta = {**(row.meta or {}), **(meta or {})}
+
+    def context_memory(self, *, kind: str | None = None, limit: int = 200) -> list[dict[str, object]]:
+        with self._db.session() as session:
+            stmt = select(ContextMemory).order_by(ContextMemory.updated_at.desc()).limit(limit)
+            if kind:
+                stmt = stmt.where(ContextMemory.kind == kind)
+            rows = session.execute(stmt).scalars().all()
+        return [{"kind": r.kind, "key": r.key, "value": r.value, "meta": dict(r.meta or {})} for r in rows]
+
+    def category_centroids(self, *, model_name: str) -> dict[str, np.ndarray]:
+        buckets: dict[str, list[np.ndarray]] = {}
+        for path, vec in self.feedback_vectors(model_name=model_name):
+            buckets.setdefault(path, []).append(np.asarray(vec, dtype=np.float32).reshape(-1))
+        with self._db.session() as session:
+            cat_rows = session.execute(select(Category.id, Category.name, Category.parent_id)).all()
+            rows2 = session.execute(select(DocumentAnalysis.category_id, DocumentAnalysis.extra).where(DocumentAnalysis.analysis_status == "completed")).all()
+        by_id = {cid: (name, parent) for cid, name, parent in cat_rows}
+
+        def _path(cid: int) -> str:
+            parts: list[str] = []
+            seen: set[int] = set()
+            cur: int | None = cid
+            while cur is not None and cur not in seen:
+                seen.add(cur)
+                node = by_id.get(cur)
+                if node is None:
+                    break
+                parts.append(node[0])
+                cur = node[1]
+            return "/".join(reversed(parts))
+
+
+        for cat_id, extra in rows2:
+            if not cat_id or not isinstance(extra, dict):
+                continue
+            dv = extra.get("doc_vector")
+            if not isinstance(dv, list) or not dv:
+                continue
+            path = _path(cat_id)
+            if path:
+                try:
+                    buckets.setdefault(path, []).append(np.asarray(dv, dtype=np.float32).reshape(-1))
+                except Exception:
+                    continue
+        out: dict[str, np.ndarray] = {}
+        for path, vecs in buckets.items():
+            m = np.mean(np.vstack(vecs), axis=0, dtype=np.float32)
+            n = float(np.linalg.norm(m))
+            out[path] = m / n if n > 0 else m
+        return out
     def save_analysis(
         self,
         file_id: int,
@@ -264,6 +375,7 @@ class AnalysisRepository:
         *,
         rule_decision: str | None = None,
         accepted_name: str | None = None,
+        doc_vector: list[float] | None = None,
     ) -> int:
         """Store a new analysis row; previous analyses are retained for history."""
 
@@ -278,6 +390,8 @@ class AnalysisRepository:
             "review_required": profile.review_required,
             "review_reasons": profile.review_reasons,
         }
+        if doc_vector:
+            extra["doc_vector"] = doc_vector[:512]
         if profile.llm_filename:
             extra["llm_filename"] = profile.llm_filename
         if profile.llm_folder:
@@ -880,6 +994,7 @@ class AnalysisRepository:
                     for chunk_id, vector in zip(chunks, vectors, strict=True)
                 ],
             )
+        self._embedding_generation += 1
 
     def clone_analysis(self, source_id: int, target_id: int) -> bool:
         """Copy a finished analysis to a byte-identical file.
@@ -1037,6 +1152,7 @@ class AnalysisRepository:
                 tag = session.scalar(select(Tag).where(Tag.name == name))
                 if tag is not None:
                     session.add(FileTag(file_id=target_id, tag_id=tag.id, source=source))
+            self._embedding_generation += 1
             return True
 
     def clear_source_code_analysis_fields(self, file_id: int) -> None:
@@ -1127,4 +1243,5 @@ class AnalysisRepository:
                 if model_name:
                     stmt = stmt.where(entity.model_name == model_name)
                 session.execute(stmt)
+        self._embedding_generation += 1
 

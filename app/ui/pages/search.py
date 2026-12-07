@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLineEdit,
+    QMenu,
     QPushButton,
     QSpinBox,
     QSplitter,
@@ -110,6 +111,7 @@ class SearchPage(BasePage):
         splitter.setChildrenCollapsible(False)
 
         results_card = Card("Results")
+        results_card.setProperty("surface", "plain")
         self.results_count = hint_label("Enter a query to begin.")
         results_card.add(self.results_count)
         self.empty_state = EmptyState(
@@ -124,11 +126,14 @@ class SearchPage(BasePage):
         self.results_table.itemSelectionChanged.connect(self._selection_changed)
         self.results_table.doubleClicked.connect(lambda _index: self._open_selected())
         self.results_table.activated.connect(lambda _index: self._open_selected())
+        self.results_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.results_table.customContextMenuRequested.connect(self._table_menu)
         self.results_table.setAccessibleName("Search results")
         results_card.add(self.results_table)
         splitter.addWidget(results_card)
 
         detail_card = Card("Why this result")
+        detail_card.setProperty("surface", "plain")
         self.detail_browser = QTextBrowser()
         self.detail_browser.setAccessibleName("Search result details")
         self.detail_browser.setHtml(
@@ -292,6 +297,19 @@ class SearchPage(BasePage):
             return None
         hit = self._hits.get(int(raw))
         return Path(str(hit.path)) if hit is not None else None
+
+    def _table_menu(self, pos) -> None:  # type: ignore[no-untyped-def]
+        index = self.results_table.indexAt(pos)
+        if index.isValid():
+            self.results_table.selectRow(index.row())
+        menu = QMenu(self)
+        open_act = menu.addAction("Open")
+        reveal_act = menu.addAction("Reveal in folder")
+        chosen = menu.exec(self.results_table.viewport().mapToGlobal(pos))
+        if chosen == open_act:
+            self._open_selected()
+        elif chosen == reveal_act:
+            self._reveal_selected()
 
     def _open_selected(self) -> None:
         path = self._selected_path()
