@@ -119,6 +119,12 @@ def cmd_analyse(args: argparse.Namespace, ctx: AppContext) -> int:
     return 0
 
 
+def cmd_reembed(args: argparse.Namespace, ctx: AppContext) -> int:
+    report = ctx.analysis.reembed_missing(limit=args.limit, progress=_progress)
+    print(f"Re-embedded {report.processed} file(s); {report.failed} failed.")
+    return 0 if report.failed == 0 else 1
+
+
 def cmd_search(args: argparse.Namespace, ctx: AppContext) -> int:
     response = ctx.search.search(args.query, mode=args.mode, limit=args.limit)
     if args.json:
@@ -738,6 +744,10 @@ def build_parser() -> argparse.ArgumentParser:
     clusters.add_argument("-k", type=int, default=8)
     clusters.add_argument("--json", action="store_true")
     clusters.set_defaults(handler=cmd_clusters)
+
+    reembed = sub.add_parser("reembed", help="Fill missing vectors for the current model.")
+    reembed.add_argument("--limit", type=int, default=None)
+    reembed.set_defaults(handler=cmd_reembed)
 
     return parser
 

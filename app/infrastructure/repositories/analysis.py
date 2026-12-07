@@ -6,7 +6,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import numpy as np
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import delete, exists, func, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.core.constants import (
@@ -115,6 +115,28 @@ class AnalysisRepository:
                 .where(Embedding.model_name == model_name)
             )
         return int(blobs or 0) + int(legacy or 0)
+
+    def files_missing_embeddings(
+        self, model_name: str, *, limit: int | None = None
+    ) -> list[int]:
+        """Return files with chunks but no vector row for ``model_name``."""
+
+        missing = ~exists(
+            select(EmbeddingBlob.id).where(
+                EmbeddingBlob.chunk_id == DocumentChunkRecord.id,
+                EmbeddingBlob.model_name == model_name,
+            )
+        )
+        statement = (
+            select(DocumentChunkRecord.file_id)
+            .where(missing)
+            .distinct()
+            .order_by(DocumentChunkRecord.file_id)
+        )
+        if limit is not None:
+            statement = statement.limit(limit)
+        with self._db.session() as session:
+            return [int(file_id) for file_id in session.scalars(statement)]
 
     def ensure_category(self, path: str, *, description: str | None = None) -> int:
         """Return the id for ``path`` (e.g. ``Education/Assignments``), creating it."""

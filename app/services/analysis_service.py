@@ -196,6 +196,47 @@ class AnalysisService:
         self._llm_runtime: tuple[str, str, bool] | None = None
         self._last_llm_result: LocalLLMResult | None = None
 
+    def reembed_missing(
+        self,
+        *,
+        limit: int | None = None,
+        progress: ProgressCallback | None = None,
+        cancel: CancellationToken | None = None,
+    ) -> ServiceReport:
+        """Fill vectors for files that lack them for the current model."""
+
+        started = time.perf_counter()
+        model_name = self._embeddings.model_name
+        file_ids = self._analyses.files_missing_embeddings(model_name, limit=limit)
+        report = ServiceReport(total=len(file_ids))
+        for index, file_id in enumerate(file_ids, start=1):
+            if cancel is not None:
+                cancel.raise_if_cancelled()
+            chunks = self._analyses.chunks_for(file_id)
+            if not chunks:
+                report.skipped += 1
+                continue
+            vectors = self._embed(file_id, chunks)
+            if not vectors:
+                report.failed += 1
+                continue
+            try:
+                self._analyses.save_embeddings(file_id, model_name, vectors)
+            except DatabaseError as exc:
+                report.failed += 1
+                report.errors.append((str(file_id), str(exc)))
+                continue
+            report.processed += 1
+            emit(
+                progress,
+                "reembed",
+                index,
+                len(file_ids),
+                f"Re-embedded {index} of {len(file_ids)}",
+            )
+        report.duration_seconds = round(time.perf_counter() - started, 3)
+        return report
+
     def analyse_pending(
         self,
         *,

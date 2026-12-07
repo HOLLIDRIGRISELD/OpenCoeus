@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
+
 from app.intelligence.classifier import HybridClassifier
 from app.intelligence.llm import LocalLLMClient
 from app.services.context import AppContext
@@ -94,3 +96,31 @@ def test_llm_label_pick_is_parsed_and_clamped() -> None:
     )
 
     assert result == {"category": "Finance/Invoices", "confidence": 1.0, "reason": "invoice"}
+
+
+class _StubEmbeddingBackend:
+    is_semantic = True
+    name = "stub-reembed"
+    dimension = 8
+
+    def encode(self, texts):  # type: ignore[no-untyped-def]
+        return np.ones((len(texts), 8), dtype=np.float32)
+
+
+def test_reembed_fills_missing_vectors(
+    context: AppContext, sample_library: Path
+) -> None:
+    context.scanning.scan(sample_library)
+    context.analysis.analyse_pending(use_llm=False)
+    context.analysis._embeddings._backend = _StubEmbeddingBackend()
+
+    missing = context.analyses.files_missing_embeddings("stub-reembed")
+    assert len(missing) == 4
+    expected = sum(len(context.analyses.chunks_for(fid)) for fid in missing)
+
+    report = context.analysis.reembed_missing()
+
+    assert report.processed == 4
+    assert report.failed == 0
+    assert context.analyses.files_missing_embeddings("stub-reembed") == []
+    assert context.analyses.count_embeddings("stub-reembed") == expected

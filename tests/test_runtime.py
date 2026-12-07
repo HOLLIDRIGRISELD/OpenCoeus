@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 
+from app.core.config import AppConfig
 from app.intelligence.embeddings import EmbeddingEngine
 from app.intelligence.runtime import LocalRuntime
-from app.core.config import AppConfig
 from app.services.context import AppContext
 
 
