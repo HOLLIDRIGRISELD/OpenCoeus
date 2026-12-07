@@ -6,6 +6,8 @@ import numpy as np
 
 from app.intelligence.embeddings import EmbeddingEngine
 from app.intelligence.runtime import LocalRuntime
+from app.core.config import AppConfig
+from app.services.context import AppContext
 
 
 def test_ensure_started_returns_true_without_spawning_when_reachable(monkeypatch) -> None:
@@ -52,3 +54,14 @@ def test_embedding_engine_starts_runtime_once_before_ollama(monkeypatch) -> None
     assert engine.backend.is_semantic is True
     assert engine.backend.is_semantic is True
     assert calls == [1]
+
+
+def test_context_owns_and_closes_runtime(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    config = AppConfig(
+        data_dir=tmp_path / "data", prefer_transformer=False, enable_llm=False
+    )
+    ctx = AppContext(config)
+    try:
+        assert isinstance(ctx.runtime, LocalRuntime)
+    finally:
+        ctx.close()

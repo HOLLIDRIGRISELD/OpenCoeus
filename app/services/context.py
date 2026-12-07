@@ -41,6 +41,7 @@ from app.intelligence.folder_recommender import FolderRecommender
 from app.intelligence.llm import LocalLLMClient
 from app.intelligence.model_manager import CapabilityStatus, ModelManager
 from app.intelligence.naming_engine import FilenameValidator, NamingEngine
+from app.intelligence.runtime import LocalRuntime
 from app.organisation.executor import FileOperationExecutor
 from app.organisation.recovery import RecoveryManager
 from app.processing.extractors import ExtractorRegistry
@@ -107,6 +108,7 @@ class AppContext:
 
         self.settings = SettingsService(self.settings_repository, self.config)
         register_sensitive_path(self.settings.organisation_root, "<library>")
+        self.runtime = LocalRuntime(self.settings.llm_base_url)
         self.indexer = SearchIndexer(self.db)
         self.extractors = ExtractorRegistry()
         self.filename_validator = FilenameValidator()
@@ -119,6 +121,7 @@ class AppContext:
             cache=self.embedding_cache,
             corpus_provider=self.embedding_corpus,
             ollama_base_url=self.settings.llm_base_url,
+            runtime_starter=self.runtime.ensure_started,
         )
         self.llm = LocalLLMClient(
             self.settings.llm_base_url,
@@ -264,12 +267,15 @@ class AppContext:
 
         register_sensitive_path(self.settings.organisation_root, "<library>")
 
+        self.runtime.stop()
+        self.runtime = LocalRuntime(self.settings.llm_base_url)
         self.embeddings = EmbeddingEngine(
             self.settings.embedding_model,
             prefer_transformer=self.settings.prefer_transformer,
             cache=self.embedding_cache,
             corpus_provider=self.embedding_corpus,
             ollama_base_url=self.settings.llm_base_url,
+            runtime_starter=self.runtime.ensure_started,
         )
         self.llm = LocalLLMClient(
             self.settings.llm_base_url,
@@ -300,6 +306,10 @@ class AppContext:
     def close(self) -> None:
         """Dispose of the engine and release the database file."""
 
+        try:
+            self.runtime.stop()
+        except Exception:  # pragma: no cover - shutdown should not raise
+            logger.exception("Error while stopping the local runtime")
         try:
             self.db.dispose()
         except Exception:  # pragma: no cover - shutdown should not raise
