@@ -1,25 +1,10 @@
-"""Shared pytest fixtures.
-
-Every test runs against a temporary data directory and the deterministic
-hashing embedding backend. The optional Sentence-Transformers model and the
-local LLM are never contacted by the test suite.
-"""
+"""Shared fixtures: isolated data dir, wired context, deterministic sample library."""
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
-
-# Force Qt's headless backend for the whole suite. The individual UI test modules
-# used ``os.environ.setdefault``, but a developer shell (or CI image) that already
-# exports a real platform such as ``wayland;xcb`` won that race, so windows were
-# created on the live compositor. Compositors ignore programmatic resize requests,
-# which made the geometry/breakpoint assertions fail depending on the machine.
-# Setting the variable here (conftest is imported before any test module or Qt
-# import) makes the tests deterministic everywhere.
-os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from app.core.config import AppConfig
 from app.services.context import AppContext
@@ -27,8 +12,6 @@ from app.services.context import AppContext
 
 @pytest.fixture()
 def config(tmp_path: Path) -> AppConfig:
-    """Isolated configuration with optional AI features disabled."""
-
     return AppConfig(
         data_dir=tmp_path / "data",
         prefer_transformer=False,
@@ -40,8 +23,6 @@ def config(tmp_path: Path) -> AppConfig:
 
 @pytest.fixture()
 def context(config: AppConfig):
-    """A fully wired application context backed by a temporary database."""
-
     ctx = AppContext(config)
     try:
         yield ctx
@@ -50,8 +31,6 @@ def context(config: AppConfig):
 
 
 def write_text(path: Path, text: str) -> Path:
-    """Write a UTF-8 text file, creating parent directories."""
-
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
@@ -59,7 +38,7 @@ def write_text(path: Path, text: str) -> Path:
 
 @pytest.fixture()
 def sample_library(tmp_path: Path) -> Path:
-    """A small, deterministic library covering four document families."""
+    """Four document families plus an ignored .git directory."""
 
     root = tmp_path / "library"
     write_text(
@@ -97,8 +76,6 @@ def sample_library(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def analysed_library(context: AppContext, sample_library: Path) -> Path:
-    """Scan and analyse :func:`sample_library`, returning its root."""
-
     scan = context.scanning.scan(sample_library)
     assert scan.created == 4
     report = context.analysis.analyse_pending(use_llm=False)
@@ -108,14 +85,6 @@ def analysed_library(context: AppContext, sample_library: Path) -> Path:
 
 
 def file_id_for(context: AppContext, path: Path) -> int:
-    """Look up a file id by path, failing loudly when it is absent."""
-
     file_id = context.files.find_by_path(path)
     assert file_id is not None, f"{path} was not registered"
     return file_id
-
-
-def analysed_file(context: AppContext, root: Path, relative: str) -> int:
-    """Return the id of one analysed file inside ``root``."""
-
-    return file_id_for(context, root / relative)
