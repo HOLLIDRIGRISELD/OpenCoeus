@@ -8,9 +8,8 @@ network connection.
 from __future__ import annotations
 
 import sys
-import threading
 
-from PySide6.QtCore import Qt, QThreadPool, QTimer
+from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from app.core.config import AppConfig
@@ -18,7 +17,6 @@ from app.core.constants import APP_NAME, APP_VERSION
 from app.core.exceptions import OpenCoeusError, OperationConflictError
 from app.core.logging_config import get_logger
 from app.core.process_lock import APP_LOCK_NAME, ProcessLock
-from app.intelligence.runtime import LocalRuntime
 from app.services.context import AppContext
 from app.ui.main_window import MainWindow
 from app.ui.theme import STYLESHEET
@@ -71,22 +69,12 @@ def _run_locked(app: QApplication, config: AppConfig) -> int:
     context = AppContext(config, purge=False)
     window = MainWindow(context)
     window.show()
-    runtime: LocalRuntime | None = None
-    runtime_thread: threading.Thread | None = None
-    if context.settings.enable_llm:
-        runtime = LocalRuntime(context.settings.llm_base_url)
-        runtime_thread = threading.Thread(target=runtime.start, daemon=True)
-        QTimer.singleShot(0, runtime_thread.start)
     try:
         return app.exec()
     finally:
         # Never let a stuck background task block the process from exiting.
         if not QThreadPool.globalInstance().waitForDone(10_000):
             logger.warning("Background tasks did not finish before shutdown")
-        if runtime is not None:
-            runtime.stop()
-        if runtime_thread is not None and runtime_thread.ident is not None:
-            runtime_thread.join(timeout=2)
         context.close()
 
 
