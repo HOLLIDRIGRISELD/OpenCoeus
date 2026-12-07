@@ -22,6 +22,15 @@ from app.core.logging_config import get_logger
 
 logger = get_logger(__name__)
 
+# Only applied when OpenCoeus launches the server itself. A server the user
+# already runs (for example the tray app) keeps its own environment.
+_GPU_ENV = {
+    "OLLAMA_FLASH_ATTENTION": "1",
+    "OLLAMA_NUM_PARALLEL": "2",
+    "OLLAMA_MAX_LOADED_MODELS": "2",
+    "OLLAMA_KEEP_ALIVE": "-1",
+}
+
 
 def _launch_command() -> list[str] | None:
     if os.name == "nt":
@@ -81,6 +90,7 @@ class LocalRuntime:
             kwargs: dict[str, object] = {
                 "stdout": subprocess.DEVNULL,
                 "stderr": subprocess.DEVNULL,
+                "env": {**os.environ, **_GPU_ENV},
             }
             if os.name == "nt":
                 kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -115,6 +125,14 @@ class LocalRuntime:
             logger.warning("Local language model runtime did not answer within startup time.")
             self.stop()
             return False
+
+    def ensure_started(self) -> bool:
+        """Return True when the server answers, starting it once if needed."""
+
+        if self._reachable():
+            return True
+        self.start()
+        return self._reachable()
 
     def stop(self) -> None:
         """Stop the runtime we started; leave a foreign server alone."""
