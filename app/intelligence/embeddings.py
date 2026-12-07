@@ -285,10 +285,13 @@ class EmbeddingEngine:
         backend: EmbeddingBackend | None = None,
         corpus_provider: Callable[[], Sequence[str]] | None = None,
         ollama_base_url: str | None = None,
+        runtime_starter: Callable[[], bool] | None = None,
     ) -> None:
         self.requested_model = model_name
         self._prefer_transformer = prefer_transformer
         self._ollama_base_url = ollama_base_url
+        self._runtime_starter = runtime_starter
+        self._runtime_checked = False
         self._corpus_provider = corpus_provider
         self._backend = backend
         self._persistent_cache = cache
@@ -304,6 +307,13 @@ class EmbeddingEngine:
             if self._backend is not None:
                 return self._backend
             if self._prefer_transformer:
+                if self._ollama_base_url and not self._runtime_checked:
+                    self._runtime_checked = True
+                    if self._runtime_starter is not None:
+                        try:
+                            self._runtime_starter()
+                        except Exception as exc:  # pragma: no cover - defensive
+                            logger.warning("Could not start the local runtime: %s", exc)
                 if self._ollama_base_url:
                     try:
                         self._backend = OllamaEmbeddingBackend(

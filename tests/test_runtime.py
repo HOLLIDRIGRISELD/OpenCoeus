@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import numpy as np
+
+from app.intelligence.embeddings import EmbeddingEngine
 from app.intelligence.runtime import LocalRuntime
 
 
@@ -22,3 +25,30 @@ def test_ensure_started_returns_false_when_no_binary(monkeypatch) -> None:
 
     assert runtime.ensure_started() is False
     assert runtime.process is None
+
+
+class _StubOllamaBackend:
+    is_semantic = True
+
+    def __init__(self, base_url: str, model: str, *, timeout: float = 60.0) -> None:
+        self.name = model
+        self.dimension = 4
+
+    def encode(self, texts) -> np.ndarray:  # type: ignore[no-untyped-def]
+        return np.ones((len(texts), 4), dtype=np.float32)
+
+
+def test_embedding_engine_starts_runtime_once_before_ollama(monkeypatch) -> None:
+    calls: list[int] = []
+    monkeypatch.setattr(
+        "app.intelligence.embeddings.OllamaEmbeddingBackend", _StubOllamaBackend
+    )
+    engine = EmbeddingEngine(
+        "stub-embed",
+        ollama_base_url="http://127.0.0.1:11434",
+        runtime_starter=lambda: calls.append(1) or True,
+    )
+
+    assert engine.backend.is_semantic is True
+    assert engine.backend.is_semantic is True
+    assert calls == [1]
