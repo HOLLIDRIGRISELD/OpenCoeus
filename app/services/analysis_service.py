@@ -35,6 +35,7 @@ from app.core.constants import (
     UNCLASSIFIED,
 )
 from app.core.exceptions import (
+    ConfigurationError,
     DatabaseError,
     ExtractionError,
     FileAccessError,
@@ -205,6 +206,12 @@ class AnalysisService:
     ) -> ServiceReport:
         """Fill vectors for files that lack them for the current model."""
 
+        if not self._embeddings.is_semantic:
+            raise ConfigurationError(
+                "Re-embedding needs the semantic embedding model, but the local "
+                "runtime is unavailable. Start Ollama and try again.",
+                user_message="Start the local Ollama runtime, then run reembed again.",
+            )
         started = time.perf_counter()
         model_name = self._embeddings.model_name
         file_ids = self._analyses.files_missing_embeddings(model_name, limit=limit)
@@ -215,10 +222,12 @@ class AnalysisService:
             chunks = self._analyses.chunks_for(file_id)
             if not chunks:
                 report.skipped += 1
+                emit(progress, "reembed", index, len(file_ids), f"Skipped {index} of {len(file_ids)}")
                 continue
             vectors = self._embed(file_id, chunks)
             if not vectors:
                 report.failed += 1
+                emit(progress, "reembed", index, len(file_ids), f"Failed {index} of {len(file_ids)}")
                 continue
             try:
                 self._analyses.save_embeddings(file_id, model_name, vectors)

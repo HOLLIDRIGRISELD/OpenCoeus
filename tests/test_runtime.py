@@ -63,5 +63,9 @@ def test_context_owns_and_closes_runtime(tmp_path) -> None:  # type: ignore[no-u
     ctx = AppContext(config)
     try:
         assert isinstance(ctx.runtime, LocalRuntime)
+        assert ctx.runtime.process is None
+        stopped: list[int] = []
+        ctx.runtime.stop = lambda: stopped.append(1)  # type: ignore[method-assign]
     finally:
         ctx.close()
+    assert stopped == [1]

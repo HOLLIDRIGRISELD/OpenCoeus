@@ -5,7 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 
+from app.core.exceptions import ConfigurationError
 from app.intelligence.classifier import HybridClassifier
 from app.intelligence.llm import LocalLLMClient
 from app.services.context import AppContext
@@ -124,3 +126,14 @@ def test_reembed_fills_missing_vectors(
     assert report.failed == 0
     assert context.analyses.files_missing_embeddings("stub-reembed") == []
     assert context.analyses.count_embeddings("stub-reembed") == expected
+
+
+def test_reembed_refuses_hashing_fallback(
+    context: AppContext, sample_library: Path
+) -> None:
+    context.scanning.scan(sample_library)
+    context.analysis.analyse_pending(use_llm=False)
+    assert context.embeddings.is_semantic is False
+
+    with pytest.raises(ConfigurationError):
+        context.analysis.reembed_missing()
