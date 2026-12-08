@@ -263,7 +263,7 @@ release. This document is guidance, not legal advice.
 
 **Before building**
 
-- [ ] `python -m pytest` passes (76 tests at the time of writing).
+- [ ] `python -m pytest` passes (32 tests at the time of writing).
 - [ ] `python -m compileall -q app tests` succeeds.
 - [ ] Version bumped in `pyproject.toml` and `app/core/constants.py`; they agree.
 - [ ] No development data directory, logs, backups or `.db` files inside the tree.

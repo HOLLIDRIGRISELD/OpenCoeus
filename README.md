@@ -246,7 +246,7 @@ app/
   ui/              PySide6 theme, widgets, workers, pages, main window
   cli.py           argparse CLI with feature parity
   demo.py          deterministic sample library
-tests/             500+ pytest tests across every layer
+tests/             pytest suite across every layer
 docs/              architecture, requirements, research/evaluation, ADRs, guides
 main.py            GUI entry point
 ```
@@ -259,14 +259,14 @@ main.py            GUI entry point
 python -m pytest
 ```
 
-The suite uses temporary data directories, the deterministic embedder and no LLM. It covers configuration, database/FTS, scanner, chunking, extractors, hashing, classifier, naming, folder recommendation, review/edit flows, planner conflicts, no-overwrite execution, cross-device fallback, undo refusal, search modes, settings validation, an end-to-end demo pipeline and a headless GUI smoke test.
+The suite uses temporary data directories, the deterministic embedder and no LLM. It covers the database and FTS layer, file locking, scanning, the analysis pipeline, organisation planning and no-overwrite execution, search modes, and the local-runtime lifecycle.
 
 Useful commands:
 
 ```bash
 python -m pytest -q
-python -m pytest tests/test_end_to_end.py -v
-QT_QPA_PLATFORM=offscreen python -m pytest tests/test_ui_smoke.py -v
+python -m pytest tests/test_pipeline.py -v
+python -m pytest tests/test_analysis.py -v
 ```
 
 Static checks:
@@ -297,6 +297,21 @@ ruff check app tests          # if installed
 - The organisation root is a single directory; multiple independent libraries would need a root selector per library.
 - No filesystem watcher is wired into the GUI yet.
 - Planned work: labelled evaluation corpus, calibration plots, user study, incremental scan queue, duplicate-resolution actions, plugin rules UI.
+
+---
+
+## Emerging technologies
+
+This is a proof-of-concept prototype for a software-project brief that combines one **technical** and one **non-technical** emerging technology.
+
+- **Technical — AI (generative AI).** A local `qwen2.5:3b-instruct` model and `nomic-embed-text` embeddings propose categories, filenames and destination folders. Everything runs on `127.0.0.1`; no document or query leaves the machine.
+- **Non-technical — Auditing algorithms.** Every model proposal is explainable (evidence plus calibrated confidence), requires explicit human approval, is written to an append-only audit trail and can be undone. Generation and accountability are designed as one system.
+
+The prototype tests one claim: a generative model can automate document organisation without becoming an unauditable black box.
+
+## Acknowledgements
+
+- **Open source.** Built on PySide6/Qt, PyMuPDF, SQLAlchemy, python-docx, python-pptx, openpyxl, Pillow, NumPy, Tesseract OCR, Ollama, `qwen2.5` and `nomic-embed-text`. Each project keeps its own licence; see [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md).
 
 ---
 

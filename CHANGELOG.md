@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-08
+
 ### Changed
 
 - Chunking is capped at 96 chunks per document and IDF fitting samples a bounded corpus (2,000
@@ -139,8 +141,7 @@ search, tests and documentation.
   `duplicates`, `history`, `undo`, `backup`, `restore`, `doctor`, `capabilities`, `root`,
   `demo`).
 - Deterministic 19-file demo library including a duplicate and an unsupported archive.
-- 76 pytest tests across every layer, including an end-to-end pipeline and a headless GUI
-  smoke test.
+- pytest coverage across every layer, including an end-to-end pipeline.
 - Documentation: architecture, requirements and traceability, research/evaluation design,
   ADR-style decisions, user guide and packaging guide.
 

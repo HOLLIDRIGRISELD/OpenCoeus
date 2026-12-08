@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 APP_NAME = "OpenCoeus"
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.7.0"
 
 CHUNKER_VERSION = "1"
 CLASSIFIER_VERSION = "1"
